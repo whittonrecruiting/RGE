@@ -56,7 +56,13 @@ export const restrictionKind = pgEnum("restriction_kind", [
 ]);
 export const consentMethod = pgEnum("consent_method", ["verbal", "email", "signed_form"]);
 export const documentKind = pgEnum("document_kind", ["resume", "notes", "transcript"]);
-export const aiPurpose = pgEnum("ai_purpose", ["extraction", "find_more", "sample_pitch"]);
+export const aiPurpose = pgEnum("ai_purpose", [
+  "extraction",
+  "find_more",
+  "sample_pitch",
+  "research_discovery",
+  "research_contact",
+]);
 export const ledgerEventType = pgEnum("ledger_event_type", [
   "proposed",
   "drafted",
@@ -77,12 +83,30 @@ export const ledgerSource = pgEnum("ledger_source", ["rge", "gmail", "import", "
 export const suppressionReason = pgEnum("suppression_reason", ["opted_out", "bounced", "manual"]);
 export const inboxStatus = pgEnum("inbox_status", ["connected", "needs_reconnect", "disconnected"]);
 export const dncSource = pgEnum("dnc_source", ["manual", "csv"]);
+export const prospectBucket = pgEnum("prospect_bucket", ["drop", "needs_research", "flagged", "clean"]);
+export const prospectKind = pgEnum("prospect_kind", ["advertised", "speculative"]);
+export const emailTier = pgEnum("email_tier", ["T1", "T2", "T3", "T4", "T5", "T6"]);
+export const researchRunKind = pgEnum("research_run_kind", ["daily", "preview"]);
+export const researchRunStatus = pgEnum("research_run_status", ["running", "done", "stopped", "failed"]);
+export const runMpcStatus = pgEnum("run_mpc_status", ["pending", "discovering", "qualifying", "done"]);
+export const candidateStatus = pgEnum("candidate_status", ["queued", "done", "parked", "failed"]);
+export const universeStatus = pgEnum("universe_status", ["considered", "pitched", "rejected"]);
+export const integrationStatus = pgEnum("integration_status", ["ok", "failing"]);
 
 export type LedgerEventType = (typeof ledgerEventType.enumValues)[number];
 export type LedgerSource = (typeof ledgerSource.enumValues)[number];
 export type SuppressionReason = (typeof suppressionReason.enumValues)[number];
 export type InboxStatus = (typeof inboxStatus.enumValues)[number];
 export type DncSource = (typeof dncSource.enumValues)[number];
+export type ProspectBucket = (typeof prospectBucket.enumValues)[number];
+export type ProspectKind = (typeof prospectKind.enumValues)[number];
+export type EmailTier = (typeof emailTier.enumValues)[number];
+export type ResearchRunKind = (typeof researchRunKind.enumValues)[number];
+export type ResearchRunStatus = (typeof researchRunStatus.enumValues)[number];
+export type RunMpcStatus = (typeof runMpcStatus.enumValues)[number];
+export type CandidateStatus = (typeof candidateStatus.enumValues)[number];
+export type UniverseStatus = (typeof universeStatus.enumValues)[number];
+export type IntegrationStatus = (typeof integrationStatus.enumValues)[number];
 
 // The updated_at of the last Clerk event applied to a row. Older (out of order) events are skipped.
 const clerkUpdatedAt = () => timestamp("clerk_updated_at", { withTimezone: true });
@@ -147,6 +171,10 @@ export const mpcs = pgTable(
     payFloorStrict: boolean("pay_floor_strict").notNull().default(false),
     payTarget: integer("pay_target"),
     overlapPriority: integer("overlap_priority").notNull().default(0),
+    // Research: consecutive daily runs that found no new qualified company, and when the MPC was
+    // marked exhausted (cleared when its location, cities, specialties, work mode or employer type change).
+    researchEmptyStreak: smallint("research_empty_streak").notNull().default(0),
+    exhaustedAt: timestamp("exhausted_at", { withTimezone: true }),
     ...timestamps,
   },
   (t) => [
@@ -325,6 +353,9 @@ export const companies = pgTable(
     agencyId: agencyId(),
     name: text("name").notNull(),
     isClient: boolean("is_client").notNull().default(false),
+    // Cached company research and when it was last refreshed.
+    profile: jsonb("profile"),
+    profiledAt: timestamp("profiled_at", { withTimezone: true }),
     ...timestamps,
   },
   (t) => [unique("companies_agency_id_unique").on(t.agencyId, t.id)],
@@ -359,6 +390,7 @@ export const contacts = pgTable(
     companyId: uuid("company_id"),
     name: text("name"),
     title: text("title"),
+    apolloPersonId: text("apollo_person_id"),
     ...timestamps,
   },
   (t) => [
@@ -512,4 +544,272 @@ export const doNotContact = pgTable(
     ...timestamps,
   },
   (t) => [sameAgencyMember(t, t.createdBy, "do_not_contact_created_by_member_fk")],
+);
+
+// ---- Plan 3: research engine -------------------------------------------------------------------
+
+// A same-agency reference to another table's (agency_id, id) key.
+const sameAgency = (
+  t: AgencyRow,
+  col: AnyPgColumn,
+  parent: { agencyId: AnyPgColumn; id: AnyPgColumn },
+  name: string,
+  onDelete: "cascade" | "set null" | "no action" = "no action",
+) =>
+  foreignKey({ name, columns: [t.agencyId, col], foreignColumns: [parent.agencyId, parent.id] }).onDelete(onDelete);
+
+// A third-party provider key for the agency (Apollo). The key is encrypted; only a hint is shown.
+export const integrationConnections = pgTable(
+  "integration_connections",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    provider: text("provider").notNull(),
+    secretEnc: text("secret_enc").notNull(),
+    secretHint: text("secret_hint").notNull(),
+    status: integrationStatus("status").notNull().default("ok"),
+    lastError: text("last_error"),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    connectedBy: uuid("connected_by").notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    unique("integration_connections_agency_provider_unique").on(t.agencyId, t.provider),
+    sameAgencyMember(t, t.connectedBy, "integration_connections_connected_by_member_fk"),
+  ],
+);
+
+export const researchRuns = pgTable(
+  "research_runs",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    kind: researchRunKind("kind").notNull(),
+    // The agency's local date the run belongs to.
+    runDate: date("run_date").notNull(),
+    status: researchRunStatus("status").notNull().default("running"),
+    capacityTotal: integer("capacity_total").notNull().default(0),
+    paidLookups: boolean("paid_lookups").notNull().default(true),
+    // Set for previews only.
+    startedBy: uuid("started_by"),
+    stopReason: text("stop_reason"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    summary: jsonb("summary"),
+    ...timestamps,
+  },
+  (t) => [
+    unique("research_runs_agency_id_unique").on(t.agencyId, t.id),
+    sameAgencyMember(t, t.startedBy, "research_runs_started_by_member_fk"),
+    // One daily run per agency per local date. Previews are not limited here.
+    uniqueIndex("research_runs_one_daily_per_date")
+      .on(t.agencyId, t.runDate)
+      .where(sql`${t.kind} = 'daily'`),
+    index("research_runs_agency_date_idx").on(t.agencyId, t.runDate),
+  ],
+);
+
+export const researchRunMpcs = pgTable(
+  "research_run_mpcs",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    runId: uuid("run_id").notNull(),
+    mpcId: mpcId(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    target: integer("target").notNull().default(0),
+    found: integer("found").notNull().default(0),
+    status: runMpcStatus("status").notNull().default("pending"),
+    shortfallReason: text("shortfall_reason"),
+    discoveryNote: text("discovery_note"),
+    leasedUntil: timestamp("leased_until", { withTimezone: true }),
+    attempts: smallint("attempts").notNull().default(0),
+    ...timestamps,
+  },
+  (t) => [
+    unique("research_run_mpcs_agency_id_unique").on(t.agencyId, t.id),
+    unique("research_run_mpcs_run_mpc_unique").on(t.runId, t.mpcId),
+    sameAgency(t, t.runId, researchRuns, "research_run_mpcs_run_fk", "cascade"),
+    sameAgencyMpc(t, "research_run_mpcs_mpc_fk"),
+    sameAgencyMember(t, t.ownerUserId, "research_run_mpcs_owner_member_fk"),
+  ],
+);
+
+export const researchCandidates = pgTable(
+  "research_candidates",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    runId: uuid("run_id").notNull(),
+    runMpcId: uuid("run_mpc_id").notNull(),
+    mpcId: mpcId(),
+    companyName: text("company_name").notNull(),
+    domain: text("domain").notNull(),
+    companyId: uuid("company_id"),
+    kind: prospectKind("kind").notNull(),
+    // The cleaned discovery row.
+    discovered: jsonb("discovered").notNull(),
+    // Checkpoints: every external result is saved here before the next step runs.
+    state: jsonb("state").notNull().default({}),
+    status: candidateStatus("status").notNull().default("queued"),
+    outcome: text("outcome"),
+    leasedUntil: timestamp("leased_until", { withTimezone: true }),
+    attempts: smallint("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    ...timestamps,
+  },
+  (t) => [
+    unique("research_candidates_agency_id_unique").on(t.agencyId, t.id),
+    unique("research_candidates_run_mpc_domain_unique").on(t.runId, t.mpcId, t.domain),
+    sameAgency(t, t.runId, researchRuns, "research_candidates_run_fk", "cascade"),
+    sameAgency(t, t.runMpcId, researchRunMpcs, "research_candidates_run_mpc_fk", "cascade"),
+    sameAgencyMpc(t, "research_candidates_mpc_fk"),
+    // The migration narrows this to ON DELETE SET NULL (company_id): agency_id stays.
+    sameAgency(t, t.companyId, companies, "research_candidates_company_fk", "set null"),
+    index("research_candidates_claim_idx").on(t.status, t.leasedUntil),
+  ],
+);
+
+export const postings = pgTable(
+  "postings",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    companyId: uuid("company_id").notNull(),
+    url: text("url").notNull(),
+    title: text("title").notNull(),
+    // greenhouse | lever | ashby | workday | company_site | aggregator
+    source: text("source").notNull(),
+    atsJobId: text("ats_job_id"),
+    firstPublishedAt: timestamp("first_published_at", { withTimezone: true }),
+    sourceUpdatedAt: timestamp("source_updated_at", { withTimezone: true }),
+    lastSeenLiveAt: timestamp("last_seen_live_at", { withTimezone: true }),
+    live: boolean("live").notNull().default(true),
+    salaryMin: integer("salary_min"),
+    salaryMax: integer("salary_max"),
+    ...timestamps,
+  },
+  (t) => [
+    unique("postings_agency_id_unique").on(t.agencyId, t.id),
+    unique("postings_agency_url_unique").on(t.agencyId, t.url),
+    sameAgency(t, t.companyId, companies, "postings_company_fk", "cascade"),
+    check(
+      "postings_source_valid",
+      sql`${t.source} IN ('greenhouse', 'lever', 'ashby', 'workday', 'company_site', 'aggregator')`,
+    ),
+  ],
+);
+
+export const prospects = pgTable(
+  "prospects",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    runId: uuid("run_id").notNull(),
+    mpcId: mpcId(),
+    companyId: uuid("company_id").notNull(),
+    contactId: uuid("contact_id"),
+    postingId: uuid("posting_id"),
+    kind: prospectKind("kind").notNull(),
+    bucket: prospectBucket("bucket").notNull(),
+    score: jsonb("score"),
+    scoreTotal: smallint("score_total"),
+    emailTier: emailTier("email_tier"),
+    // Drop, needs-research and flag codes.
+    codes: text("codes").array().notNull().default(sql`'{}'::text[]`),
+    infos: text("infos").array().notNull().default(sql`'{}'::text[]`),
+    whyCompany: text("why_company").notNull(),
+    whyPerson: text("why_person"),
+    // Plan 4 sets drafted or dismissed.
+    status: text("status").notNull().default("open"),
+    ...timestamps,
+  },
+  (t) => [
+    unique("prospects_agency_id_unique").on(t.agencyId, t.id),
+    unique("prospects_run_mpc_company_unique").on(t.runId, t.mpcId, t.companyId),
+    sameAgency(t, t.runId, researchRuns, "prospects_run_fk", "cascade"),
+    sameAgencyMpc(t, "prospects_mpc_fk"),
+    sameAgency(t, t.companyId, companies, "prospects_company_fk", "cascade"),
+    // The migrations narrow these two to ON DELETE SET NULL on the single column: agency_id stays.
+    sameAgency(t, t.contactId, contacts, "prospects_contact_fk", "set null"),
+    sameAgency(t, t.postingId, postings, "prospects_posting_fk", "set null"),
+    check("prospects_why_company_not_blank", sql`length(btrim(${t.whyCompany})) > 0`),
+    index("prospects_agency_run_idx").on(t.agencyId, t.runId),
+  ],
+);
+
+// What the agency has already considered, keyed by segment (one specialty and one region).
+export const firmUniverse = pgTable(
+  "firm_universe",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    segment: text("segment").notNull(),
+    companyId: uuid("company_id").notNull(),
+    status: universeStatus("status").notNull().default("considered"),
+    reason: text("reason"),
+    lastMpcId: uuid("last_mpc_id"),
+    ...timestamps,
+  },
+  (t) => [
+    unique("firm_universe_agency_segment_company_unique").on(t.agencyId, t.segment, t.companyId),
+    sameAgency(t, t.companyId, companies, "firm_universe_company_fk", "cascade"),
+    // The migration narrows this to ON DELETE SET NULL (last_mpc_id): agency_id stays.
+    foreignKey({
+      name: "firm_universe_last_mpc_fk",
+      columns: [t.agencyId, t.lastMpcId],
+      foreignColumns: [mpcs.agencyId, mpcs.id],
+    }).onDelete("set null"),
+  ],
+);
+
+// Append-only audit log of every research step. Inputs and outputs are redacted before insert.
+export const researchLog = pgTable(
+  "research_log",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    runId: uuid("run_id").notNull(),
+    mpcId: uuid("mpc_id"),
+    candidateId: uuid("candidate_id"),
+    step: text("step").notNull(),
+    input: jsonb("input"),
+    output: jsonb("output"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    sameAgency(t, t.runId, researchRuns, "research_log_run_fk", "cascade"),
+    // The migration narrows these two to ON DELETE SET NULL on the single column: agency_id stays.
+    foreignKey({
+      name: "research_log_mpc_fk",
+      columns: [t.agencyId, t.mpcId],
+      foreignColumns: [mpcs.agencyId, mpcs.id],
+    }).onDelete("set null"),
+    sameAgency(t, t.candidateId, researchCandidates, "research_log_candidate_fk", "set null"),
+    index("research_log_agency_run_idx").on(t.agencyId, t.runId, t.createdAt),
+  ],
+);
+
+// One row per paid data provider call, per recruiter, for metering. Append-only.
+export const providerUsage = pgTable(
+  "provider_usage",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    userId: uuid("user_id").notNull(),
+    runId: uuid("run_id"),
+    provider: text("provider").notNull(),
+    // search | match
+    operation: text("operation").notNull(),
+    credits: integer("credits").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    sameAgencyMember(t, t.userId, "provider_usage_user_member_fk"),
+    // The migration narrows this to ON DELETE SET NULL (run_id): agency_id stays.
+    sameAgency(t, t.runId, researchRuns, "provider_usage_run_fk", "set null"),
+    check("provider_usage_operation_valid", sql`${t.operation} IN ('search', 'match')`),
+    index("provider_usage_agency_user_created_idx").on(t.agencyId, t.userId, t.createdAt),
+  ],
 );

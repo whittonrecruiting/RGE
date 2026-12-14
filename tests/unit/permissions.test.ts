@@ -66,3 +66,26 @@ describe("can", () => {
     expect(can(admin, "suppression.add")).toBe(true);
   });
 });
+
+describe("research permissions", () => {
+  test("a recruiter can preview research for their own MPC and not a teammate's", () => {
+    expect(can(rec, "research.preview", { ownerUserId: "u1" })).toBe(true);
+    expect(can(rec, "research.preview", { ownerUserId: "u9" })).toBe(false);
+  });
+
+  test("managers can preview any MPC, and an unknown owner denies a recruiter (fail closed)", () => {
+    expect(can(admin, "research.preview", { ownerUserId: "u9" })).toBe(true);
+    expect(can(owner, "research.preview", { ownerUserId: "u9" })).toBe(true);
+    expect(can(rec, "research.preview")).toBe(false);
+  });
+
+  test("only managers can manage the data provider, read the research audit log or view usage", () => {
+    for (const action of ["integration.manage", "research.audit", "usage.view"] as const) {
+      expect(can(owner, action), action).toBe(true);
+      expect(can(admin, action), action).toBe(true);
+      expect(can(rec, action), action).toBe(false);
+      expect(can(rec, action, { ownerUserId: "u1" }), action).toBe(false);
+    }
+  });
+});
+

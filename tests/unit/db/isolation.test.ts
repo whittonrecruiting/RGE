@@ -2,7 +2,24 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { agencies, memberships, mpcFacts, mpcSavedBullets, mpcs, users } from "@/db/schema";
+import {
+  agencies,
+  companies,
+  firmUniverse,
+  integrationConnections,
+  memberships,
+  mpcFacts,
+  mpcSavedBullets,
+  mpcs,
+  postings,
+  prospects,
+  providerUsage,
+  researchCandidates,
+  researchLog,
+  researchRunMpcs,
+  researchRuns,
+  users,
+} from "@/db/schema";
 import { withAgency } from "@/db/with-agency";
 import { neonDb } from "@/db/client";
 import { asOwner, createTestDb, seedAgencies } from "../../helpers/test-db";
@@ -109,6 +126,8 @@ describe("agency isolation (row-level security)", () => {
       "agencies", "memberships", "mpcs", "mpc_credentials", "mpc_facts",
       "mpc_restrictions", "mpc_consents", "mpc_documents", "mpc_saved_bullets", "agency_settings", "ai_usage",
       "companies", "company_domains", "contacts", "ledger_events", "suppressions", "do_not_contact", "inboxes", "inbox_credentials",
+      "integration_connections", "research_runs", "research_run_mpcs", "research_candidates", "postings",
+      "prospects", "firm_universe", "research_log", "provider_usage",
     ];
     expect(Object.keys(byName).sort()).toEqual([...scoped, "users"].sort());
     for (const t of [...scoped, "users"]) expect(byName[t], t).toMatchObject({ enabled: true, forced: true });
@@ -120,9 +139,82 @@ describe("agency isolation (row-level security)", () => {
     const rlsMigrations = readdirSync(dir)
       .filter((f) => /^\d{4}_rls.*\.sql$/.test(f))
       .sort();
-    expect(rlsMigrations).toEqual(["0001_rls.sql", "0003_rls_users_memberships.sql", "0004_rls_system.sql", "0006_rls_membership_removal.sql", "0008_rls_plan1_hardening.sql", "0013_rls_sample_pitch.sql", "0015_rls_ledger_inboxes.sql"]);
+    expect(rlsMigrations).toEqual(["0001_rls.sql", "0003_rls_users_memberships.sql", "0004_rls_system.sql", "0006_rls_membership_removal.sql", "0008_rls_plan1_hardening.sql", "0013_rls_sample_pitch.sql", "0015_rls_ledger_inboxes.sql", "0018_rls_research.sql"]);
     const combined = rlsMigrations.map((f) => normalize(readFileSync(join(dir, f), "utf8"))).join("\n\n");
     expect(combined).toBe(normalize(readFileSync(join(process.cwd(), "src/db/rls.sql"), "utf8")));
+  });
+});
+
+describe("research tables", () => {
+  test("agency B cannot read or write agency A's research rows", async () => {
+    const { agencies: [a, b] } = await setup();
+    const { runId } = await withAgency(a.id, async (tx) => {
+      const [mpc] = await tx
+        .insert(mpcs)
+        .values({ agencyId: a.id, ownerUserId: a.recruiterId, headlineRole: "Litigator", location: "Phoenix, AZ" })
+        .returning();
+      const [company] = await tx.insert(companies).values({ agencyId: a.id, name: "Example Firm" }).returning();
+      const [run] = await tx
+        .insert(researchRuns)
+        .values({ agencyId: a.id, kind: "daily", runDate: "2026-12-01" })
+        .returning();
+      const [runMpc] = await tx
+        .insert(researchRunMpcs)
+        .values({ agencyId: a.id, runId: run.id, mpcId: mpc.id, ownerUserId: a.recruiterId, target: 10 })
+        .returning();
+      const [candidate] = await tx
+        .insert(researchCandidates)
+        .values({
+          agencyId: a.id,
+          runId: run.id,
+          runMpcId: runMpc.id,
+          mpcId: mpc.id,
+          companyName: "Example Firm",
+          domain: "example.com",
+          kind: "speculative",
+          discovered: {},
+        })
+        .returning();
+      await tx.insert(integrationConnections).values({
+        agencyId: a.id,
+        provider: "apollo",
+        secretEnc: "enc",
+        secretHint: "...abcd",
+        connectedBy: a.ownerId,
+      });
+      await tx.insert(postings).values({ agencyId: a.id, companyId: company.id, url: "https://example.com/jobs/1", title: "Litigation Associate", source: "greenhouse" });
+      await tx.insert(prospects).values({
+        agencyId: a.id,
+        runId: run.id,
+        mpcId: mpc.id,
+        companyId: company.id,
+        kind: "speculative",
+        bucket: "clean",
+        whyCompany: "Handles the same kind of litigation as the candidate.",
+      });
+      await tx.insert(firmUniverse).values({ agencyId: a.id, segment: "litigation|phoenix az", companyId: company.id });
+      await tx.insert(researchLog).values({ agencyId: a.id, runId: run.id, candidateId: candidate.id, step: "discover" });
+      await tx.insert(providerUsage).values({ agencyId: a.id, userId: a.recruiterId, runId: run.id, provider: "apollo", operation: "search" });
+      return { runId: run.id };
+    });
+    const tables = [
+      integrationConnections, researchRuns, researchRunMpcs, researchCandidates, postings,
+      prospects, firmUniverse, researchLog, providerUsage,
+    ];
+    for (const table of tables) {
+      expect(await withAgency(a.id, (tx) => tx.select().from(table))).toHaveLength(1);
+      expect(await withAgency(b.id, (tx) => tx.select().from(table))).toHaveLength(0);
+    }
+    // Agency B cannot write rows for agency A, or point its own rows at A's run.
+    await expect(
+      withAgency(b.id, (tx) => tx.insert(researchRuns).values({ agencyId: a.id, kind: "preview", runDate: "2026-12-02" })),
+    ).rejects.toThrow();
+    await expect(
+      withAgency(b.id, (tx) =>
+        tx.insert(researchLog).values({ agencyId: b.id, runId, step: "discover" }),
+      ),
+    ).rejects.toThrow();
+    expect(await withAgency(b.id, (tx) => tx.update(researchRuns).set({ status: "failed" }).returning())).toHaveLength(0);
   });
 });
 

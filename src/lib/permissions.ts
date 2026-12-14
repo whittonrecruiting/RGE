@@ -11,7 +11,11 @@ export type Action =
   | "inbox.manage"
   | "dnc.edit"
   | "suppression.add"
-  | "history.import";
+  | "history.import"
+  | "integration.manage"
+  | "research.audit"
+  | "research.preview"
+  | "usage.view";
 
 export type PermissionTarget = { ownerUserId?: string; targetRole?: Role };
 
@@ -28,6 +32,10 @@ export function can(member: Member, action: Action, target: PermissionTarget = {
     case "mpc.edit":
       if (isManager(member.role)) return true;
       return target.ownerUserId !== undefined && target.ownerUserId === member.userId;
+    case "research.preview":
+      // The MPC owner or a manager. An unknown owner denies (fail closed).
+      if (isManager(member.role)) return true;
+      return target.ownerUserId !== undefined && target.ownerUserId === member.userId;
     case "inbox.manage":
       // The inbox owner or a manager. An unknown owner denies (fail closed).
       if (isManager(member.role)) return true;
@@ -39,6 +47,9 @@ export function can(member: Member, action: Action, target: PermissionTarget = {
     case "settings.edit":
     case "dnc.edit":
     case "history.import":
+    case "integration.manage":
+    case "research.audit":
+    case "usage.view":
       return isManager(member.role);
     case "team.setRole":
     case "team.remove":
