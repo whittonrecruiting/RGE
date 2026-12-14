@@ -36,9 +36,11 @@ export function MpcResearchCard({ mpcId, view }: { mpcId: string; view: MpcResea
       {view.exhausted && (
         <div role="status" className="flex min-w-0 flex-col gap-1 rounded-xl border border-flag p-4">
           <p className="text-sm text-text [overflow-wrap:anywhere]">{EXHAUSTED_TEXT}</p>
-          <Link href={`/mpcs/${mpcId}#profile`} className={link}>
-            Edit the search
-          </Link>
+          {view.canEdit && (
+            <Link href={`/mpcs/${mpcId}#profile`} className={link}>
+              Edit the search
+            </Link>
+          )}
         </div>
       )}
 

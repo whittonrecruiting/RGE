@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { InboxView } from "@/lib/inboxes/queries";
 import type { RunView } from "@/lib/research/queries";
-import { researchHealthText } from "@/components/research/run-summary";
+import { researchHealthText, runStopped } from "@/components/research/run-summary";
 
 const EMPTY = "Research and sending start once inboxes are connected.";
 
@@ -19,7 +19,7 @@ function Pill({ tone, children }: { tone: string; children: React.ReactNode }) {
  */
 export function HealthStrip({ inboxes, research = null, timeZone }: { inboxes: InboxView[]; research?: RunView | null; timeZone: string }) {
   const researchText = researchHealthText(research, timeZone);
-  const stopped = research?.status === "stopped" || research?.status === "failed";
+  const stopped = runStopped(research);
   const connected = inboxes.filter((i) => i.status === "connected");
   const needReconnect = inboxes.filter((i) => i.status === "needs_reconnect").length;
   const importing = connected.some((i) => i.backfillDoneAt === null);

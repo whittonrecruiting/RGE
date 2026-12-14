@@ -4,10 +4,11 @@ import { AppShell } from "@/components/shell/app-shell";
 import { PageTitle } from "@/components/shell/page-title";
 import type { InboxView } from "@/lib/inboxes/queries";
 import type { SuppressionRow } from "@/lib/suppressions/queries";
-import { devCampaignResearch, devFailures } from "../research/fixtures";
+import { devCampaignResearch, devFailures, devStoppedRun } from "../research/fixtures";
 
 // Renders the Campaign page without auth, for layout checks. Not available in production.
-// ?view=empty shows the empty states (no research run yet); ?q= filters the sample list the way the real page does.
+// ?view=empty shows the empty states (no research run yet); ?view=stopped shows a research run that
+// finished as "done" with a stop reason (no connected inbox); ?q= filters the sample list the way the real page does.
 const base: InboxView = {
   id: "i1",
   email: "healthy.primary@example.com",
@@ -63,7 +64,13 @@ export default async function DevCampaignPage({ searchParams }: Props) {
           canAddOptOut
           optOutQuery={query}
           timeZone="America/Phoenix"
-          research={empty ? { run: null, exhausted: [], apolloLookupsToday: 0 } : devCampaignResearch}
+          research={
+            empty
+              ? { run: null, exhausted: [], apolloLookupsToday: 0 }
+              : view === "stopped"
+                ? { ...devCampaignResearch, run: devStoppedRun }
+                : devCampaignResearch
+          }
           failures={empty ? [] : devFailures}
         />
       </div>

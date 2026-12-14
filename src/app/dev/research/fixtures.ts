@@ -36,6 +36,22 @@ export const devRun: RunView = {
   aiCostUsd: 1.84,
 };
 
+/** A run ensureDailyRun closed at once: status done, with the no-capacity stop reason. */
+export const devStoppedRun: RunView = {
+  ...devRun,
+  id: "00000000-0000-4000-8000-000000000004",
+  status: "done",
+  stopReason: "No connected inbox, nothing researched",
+  target: 0,
+  found: 0,
+  clean: 0,
+  flagged: 0,
+  needsResearch: 0,
+  dropped: 0,
+  shortfallMpcs: 0,
+  apolloMatches: 0,
+};
+
 export const devRuns: RunView[] = [
   devRun,
   { ...devRun, id: "00000000-0000-4000-8000-000000000002", runDate: "2026-12-11", found: 16, startedAt: new Date("2026-12-11T12:01:00Z") },
@@ -253,7 +269,7 @@ export function devMpcResearch(state: string | undefined): MpcResearchView {
     { ...devNeedsResearch[0]!, id: "v1", codes: ["preview_no_lookup"], contactName: "Sam Example", contactTitle: "Partner" },
     { ...devNeedsResearch[1]!, id: "v2", codes: ["preview_no_lookup", "posting_stale"] },
   ];
-  if (state === "none") return { lastDaily: null, exhausted: false, preview: null, previewedToday: false, canPreview: true };
+  if (state === "none") return { lastDaily: null, exhausted: false, preview: null, previewedToday: false, canPreview: true, canEdit: true };
   return {
     lastDaily: state === "exhausted" ? { ...lastDaily, found: 0, shortfallReason: "Found 0 of 10: 12 already pitched for this candidate" } : lastDaily,
     exhausted: state === "exhausted",
@@ -266,5 +282,6 @@ export function devMpcResearch(state: string | undefined): MpcResearchView {
     },
     previewedToday: state === "preview",
     canPreview: true,
+    canEdit: true,
   };
 }

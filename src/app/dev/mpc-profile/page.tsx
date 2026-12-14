@@ -88,7 +88,7 @@ export default async function Page({ searchParams }: Props) {
           />
         </Section>
         <Section title="Research">
-          <MpcResearchCard mpcId="00000000-0000-4000-8000-0000000000a1" view={{ ...devMpcResearch(research), canPreview: canEdit }} />
+          <MpcResearchCard mpcId="00000000-0000-4000-8000-0000000000a1" view={{ ...devMpcResearch(research), canPreview: canEdit, canEdit }} />
         </Section>
         <Section title="Restrictions">
           <RestrictionsEditor

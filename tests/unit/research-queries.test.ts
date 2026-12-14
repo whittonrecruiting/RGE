@@ -120,7 +120,7 @@ describe("auditLog", () => {
     );
     const p1 = await auditLog(f.owner, runId, 1);
     const p2 = await auditLog(f.owner, runId, 2);
-    expect(p1).toMatchObject({ total: 150, pages: 2, page: 1 });
+    expect(p1).toMatchObject({ total: 150, pages: 2, page: 1, run: { kind: "daily", runDate: TODAY } });
     expect(p1!.rows).toHaveLength(100);
     expect(p1!.rows[0]!.input).toEqual({ i: 0 });
     expect(p2!.rows).toHaveLength(50);
@@ -278,6 +278,9 @@ describe("campaignResearch and mpcResearch", () => {
     expect(v!.preview!.prospects).toHaveLength(1);
     expect(v!.previewedToday).toBe(true);
     expect(v!.canPreview).toBe(true);
-    expect((await mpcResearch(f.recB, mpcId, NOW))!.canPreview).toBe(false);
+    expect(v!.canEdit).toBe(true);
+    const other = await mpcResearch(f.recB, mpcId, NOW);
+    expect(other!.canPreview).toBe(false);
+    expect(other!.canEdit).toBe(false);
   });
 });

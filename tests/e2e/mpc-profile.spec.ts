@@ -150,7 +150,10 @@ test("an exhausted MPC asks to widen the search", async ({ page }) => {
 });
 
 test("read-only viewers get no preview button", async ({ page }) => {
-  await page.goto("/dev/mpc-profile?view=readonly");
+  await page.goto("/dev/mpc-profile?view=readonly&research=exhausted");
+  await expect(
+    page.locator("section", { has: page.getByRole("heading", { name: "Research", exact: true }) }).getByRole("link", { name: "Edit the search" }),
+  ).toHaveCount(0);
   const card = page.locator("section", { has: page.getByRole("heading", { name: "Research", exact: true }) });
   await expect(card.getByRole("button", { name: "Preview research" })).toHaveCount(0);
 });

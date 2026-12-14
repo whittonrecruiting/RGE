@@ -424,12 +424,15 @@ export async function auditLog(
   member: Member,
   runId: string,
   page = 1,
-): Promise<{ rows: AuditRow[]; page: number; pages: number; total: number } | null> {
+): Promise<{ rows: AuditRow[]; page: number; pages: number; total: number; run: { kind: ResearchRunKind; runDate: string } } | null> {
   if (!can(member, "research.audit")) return null;
   if (!isUuid(runId)) return null;
   const p = Number.isInteger(page) && page > 0 ? page : 1;
   return withAgency(member.agencyId, async (tx) => {
-    const [run] = await tx.select({ id: researchRuns.id }).from(researchRuns).where(eq(researchRuns.id, runId));
+    const [run] = await tx
+      .select({ kind: researchRuns.kind, runDate: researchRuns.runDate })
+      .from(researchRuns)
+      .where(eq(researchRuns.id, runId));
     if (!run) return null;
     const [total] = await tx.select({ n: count() }).from(researchLog).where(eq(researchLog.runId, runId));
     const rows = await tx
@@ -463,6 +466,7 @@ export async function auditLog(
         input: r.input,
         output: r.output,
       })),
+      run,
       page: p,
       pages: Math.max(1, Math.ceil(n / AUDIT_PAGE_SIZE)),
       total: n,
@@ -581,6 +585,8 @@ export type MpcResearchView = {
   preview: { runId: string; runDate: string; status: ResearchRunStatus; finished: boolean; prospects: ProspectView[] } | null;
   previewedToday: boolean;
   canPreview: boolean;
+  /** The member may edit the MPC's search (owner or manager). */
+  canEdit: boolean;
 };
 
 /** The MPC page's Research card: last daily result and shortfall, exhausted, and the latest preview's prospects. */
@@ -637,6 +643,7 @@ export async function mpcResearch(member: Member, mpcId: string, now = new Date(
         : null,
       previewedToday: preview?.runDate === today,
       canPreview: can(member, "research.preview", { ownerUserId: mpc.ownerUserId }),
+      canEdit: can(member, "mpc.edit", { ownerUserId: mpc.ownerUserId }),
     };
   });
 }

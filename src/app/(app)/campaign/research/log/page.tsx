@@ -23,9 +23,9 @@ export default async function ResearchLogPage({ searchParams }: Props) {
   let runId = typeof sp.run === "string" ? sp.run : undefined;
   if (!runId) runId = (await listRuns(member, 1))[0]?.id;
   if (!runId) notFound();
-  const [settings, log, runs] = await Promise.all([getSettings(member.agencyId), auditLog(member, runId, page), listRuns(member, 60)]);
+  const [settings, log] = await Promise.all([getSettings(member.agencyId), auditLog(member, runId, page)]);
   if (!log) notFound();
-  const run = runs.find((r) => r.id === runId);
+  const title = `${log.run.kind === "preview" ? "Preview" : "Run"} of ${formatRunDate(log.run.runDate)}`;
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <PageTitle>Research log</PageTitle>
@@ -35,7 +35,7 @@ export default async function ResearchLogPage({ searchParams }: Props) {
       >
         Back to research
       </Link>
-      <Section title={run ? `Run of ${formatRunDate(run.runDate)}` : "Run"}>
+      <Section title={title}>
         <AuditLog rows={log.rows} page={log.page} pages={log.pages} total={log.total} runId={runId} timeZone={settings.timeZone} />
       </Section>
     </div>

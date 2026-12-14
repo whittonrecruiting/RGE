@@ -13,7 +13,7 @@ function Row({ r, total = false }: { r: UsageRow; total?: boolean }) {
   const nearCeiling = !total && r.aiCostUsd >= RESEARCH_COST_CEILING_USD * 0.8;
   return (
     <li className={`${card} flex flex-col gap-2`}>
-      <p className={`min-w-0 text-sm font-semibold [overflow-wrap:anywhere] ${total ? "text-gold" : "text-text"}`}>{r.name}</p>
+      <p className={`min-w-0 text-sm font-semibold [overflow-wrap:anywhere] text-text`}>{r.name}</p>
       <dl className="grid grid-cols-2 gap-2 md:grid-cols-5">
         {stats.map((s) => (
           <div key={s.label} className="min-w-0">

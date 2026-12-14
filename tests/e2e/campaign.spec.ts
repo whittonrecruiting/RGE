@@ -67,6 +67,15 @@ test("search filters the opt-out list", async ({ page }) => {
   await expect(page.getByText("41 addresses")).toBeVisible();
 });
 
+test("a done run with a stop reason shows as stopped in the health strip", async ({ page }) => {
+  await page.goto("/dev/campaign?view=stopped");
+  const strip = page.getByRole("region", { name: "Campaign health" });
+  const line = strip.getByText("Research stopped: No connected inbox, nothing researched");
+  await expect(line).toBeVisible();
+  await expect(line).toHaveCSS("color", "rgb(224, 162, 58)");
+  await expect(strip.getByText(/Research ran/)).toHaveCount(0);
+});
+
 test("empty campaign says nothing about research in the health strip", async ({ page }) => {
   await page.goto("/dev/campaign?view=empty");
   await expect(page.getByRole("region", { name: "Campaign health" }).getByText(/Research ran|Research stopped/)).toHaveCount(0);

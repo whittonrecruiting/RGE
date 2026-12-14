@@ -13,7 +13,8 @@ const localDay = (at: Date, tz: string) =>
  */
 export function researchHealthText(run: RunView | null, timeZone: string, now = new Date()): string | null {
   if (!run) return null;
-  if (run.status === "stopped" || run.status === "failed") {
+  // A run can finish as "done" and still carry a stop reason (no inbox, no key, no active MPC).
+  if (run.stopReason !== null || run.status === "stopped" || run.status === "failed") {
     return `Research stopped: ${run.stopReason ?? "it did not finish"}`;
   }
   const time = timeFmt(timeZone).format(run.startedAt);
@@ -37,6 +38,10 @@ const STATUS_TEXT: Record<RunView["status"], string> = {
   stopped: "Stopped",
   failed: "Did not finish",
 };
+
+/** True when the run stopped early, whatever its status says. */
+export const runStopped = (run: RunView | null): boolean =>
+  run !== null && (run.stopReason !== null || run.status === "stopped" || run.status === "failed");
 
 /** One run's headline numbers. Gold marks the prospects waiting on the user. */
 export function RunSummary({ run, timeZone }: { run: RunView; timeZone: string }) {

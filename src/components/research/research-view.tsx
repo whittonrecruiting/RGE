@@ -44,16 +44,19 @@ function ScopeFilter({ basePath, runId, scope }: { basePath: string; runId: stri
   );
 }
 
-function RunPicker({ basePath, runs, selected, scope }: { basePath: string; runs: RunView[]; selected: string; scope: Scope }) {
+function RunPicker({ basePath, runs, selected, scope }: { basePath: string; runs: RunView[]; selected: RunView; scope: Scope }) {
+  // The selected run is listed even when it is not among the newest daily runs (a preview, or an older run).
+  const options = runs.some((r) => r.id === selected.id) ? runs : [selected, ...runs];
   return (
     <form method="get" action={basePath} className="flex min-w-0 flex-col gap-2 md:flex-row md:items-end">
       <input type="hidden" name="owner" value={scope} />
       <label className="flex min-w-0 flex-col gap-1 text-xs text-muted md:w-80">
         Run
-        <select name="run" defaultValue={selected} className={fieldClass}>
-          {runs.map((r) => (
+        <select name="run" defaultValue={selected.id} className={fieldClass}>
+          {options.map((r) => (
             <option key={r.id} value={r.id}>
-              {formatRunDate(r.runDate)} · {r.found} of {r.target} found
+              {formatRunDate(r.runDate)}
+              {r.kind === "preview" ? " preview" : ""} · {r.found} of {r.target} found
             </option>
           ))}
         </select>
@@ -81,7 +84,7 @@ export function ResearchView({ basePath, runs, detail, scope, usage, canAudit, t
       ) : (
         <>
           <Section title="Run">
-            {runs.length > 0 && <RunPicker basePath={basePath} runs={runs} selected={detail.run.id} scope={scope} />}
+            <RunPicker basePath={basePath} runs={runs} selected={detail.run} scope={scope} />
             <ScopeFilter basePath={basePath} runId={detail.run.id} scope={scope} />
             <RunSummary run={detail.run} timeZone={timeZone} />
             {canAudit && (
