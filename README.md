@@ -6,7 +6,7 @@ Whitton Recruiting is the first user and runs on it for free; RGE is the product
 
 ## Status
 
-Building. Plan 1 (Foundation) is in place: Clerk sign-in with one organization per agency, the app shell, team management, agency settings, and MPC profiles (documents, AI extraction with quote checks, Find more web facts, facts, restrictions, credentials and consent). Prospects, drafting, approvals, sending and reporting come in later plans. The design is in `docs/superpowers/specs/2026-11-20-rge-v1-design.md`.
+Building. Plans 1 to 3 are in place. Plan 1 (Foundation): Clerk sign-in with one organization per agency, the app shell, team management, agency settings, and MPC profiles (documents, AI extraction with quote checks, Find more web facts, facts, restrictions, credentials and consent). Plan 2 added the contact ledger and Gmail inboxes, and Plan 3 the research engine described below. Drafting, approvals, sending and reporting come in later plans. The design is in `docs/superpowers/specs/2026-11-20-rge-v1-design.md`.
 
 Stack: Next.js 16 and TypeScript, Clerk organizations, Postgres (Neon) through Drizzle with row-level security, Vercel Blob, the Vercel AI SDK with Anthropic, Vitest (on PGlite) and Playwright.
 
@@ -66,6 +66,23 @@ Other variables:
 `/api/cron/gmail-sync` runs every 5 minutes (`vercel.json`). Each run walks every enabled agency and syncs each connected inbox, least recently synced first, until about 270 seconds have passed. A new inbox first imports about a year of sent and received mail (`max(365, repeat window)` days), then follows Gmail's history feed. Progress is saved after every page, so an interrupted run resumes where it stopped and nothing is recorded twice. Settings > Inboxes > Sync now runs the same work for one inbox for about 50 seconds.
 
 RGE stores who was emailed and when (addresses, names, dates, Gmail message and thread ids). It never stores subjects or bodies. Gmail failure notices become permanent bounces; opt-outs come from replies (Plan 5) and from the history import in Settings.
+
+## Research engine
+
+Every send day at 05:00 agency time, the first cron tick creates the agency's daily run. `/api/cron/research` runs every 5 minutes (`vercel.json`) and works through the run in leased steps, about 270 seconds per tick, so an interrupted step resumes where it stopped.
+
+- **Capacity:** each recruiter's capacity is their connected inboxes times the agency's new-pitch cap per inbox. With no connected inbox, or no working Apollo key, the run stops before any paid work and says why. The target is 10 prospects per MPC per day, split across that recruiter's active MPCs by priority.
+- **Order of checks, per company:** company exclusions (do-not-contact, recruiting firm, existing client), repeat and decline checks from the agency-wide ledger, the MPC's hard filters, then the free decision-maker search, then the paid email lookup, then email tier, score and bucket. A company dropped by any check before the paid lookup costs nothing. A company or person already found for the MPC is not looked up again.
+- **Buckets:** Clean, Flagged, Needs research, Drop. A firm is only "advertised" when its posting is confirmed live on its own job board; everything else is speculative and never described as hiring.
+- **Preview:** an MPC page can run a preview. It uses AI discovery and free checks only, never a paid lookup: once per MPC per day, 10 per agency per day.
+- **Budget:** research stops paid AI steps for a recruiter's MPCs once their month-to-date estimated AI and web search cost reaches $100. Owners and Admins see usage on Campaign > Research.
+- **Audit log:** every search, posting check, data-provider call and AI step is logged with its inputs and outputs. Owners and Admins open it from Campaign > Research (View the audit log). The Apollo key never appears in it.
+
+## Apollo key
+
+The Owner (or an Admin) pastes the agency's Apollo API key in Settings > Integrations, then presses Test. The key is stored encrypted with `RGE_TOKEN_KEY` and only its last 4 characters are shown. It must be a master key whose scope includes `mixed_people/api_search` (free people search) and `people/match` (email lookup, 1 credit when an email comes back). RGE never asks Apollo for phone numbers, personal emails or waterfall enrichment. If the key stops working or credits run out, research marks it failing, shows a banner in Settings, and sends remaining companies to Needs research.
+
+No new environment variables: `RGE_TOKEN_KEY` and `CRON_SECRET` are already set.
 
 ## Repository layout
 
