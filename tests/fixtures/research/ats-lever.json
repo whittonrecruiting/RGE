@@ -1,0 +1,4 @@
+[
+  { "id": "7c1f0a3e-1111-4a2b-9c3d-000000000001", "text": "Corporate Counsel", "hostedUrl": "https://jobs.lever.co/examplecorp/7c1f0a3e-1111-4a2b-9c3d-000000000001", "createdAt": 1761000000000, "salaryRange": { "min": 150000, "max": 190000, "currency": "USD", "interval": "per-year-salary" } },
+  { "id": "7c1f0a3e-1111-4a2b-9c3d-000000000002", "text": "Paralegal", "hostedUrl": "https://jobs.lever.co/examplecorp/7c1f0a3e-1111-4a2b-9c3d-000000000002", "createdAt": 1762000000000 }
+]

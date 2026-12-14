@@ -1,0 +1,17 @@
+{
+  "jobs": [
+    {
+      "id": "b2a1c3d4-0000-4000-8000-0000000000aa",
+      "title": "Director of Finance",
+      "jobUrl": "https://jobs.ashbyhq.com/examplefin/b2a1c3d4-0000-4000-8000-0000000000aa",
+      "publishedAt": "2026-11-02T14:00:00.000+00:00",
+      "compensation": {
+        "compensationTierSummary": "$180K - $220K",
+        "summaryComponents": [
+          { "compensationType": "Salary", "interval": "1 YEAR", "currencyCode": "USD", "minValue": 180000, "maxValue": 220000 },
+          { "compensationType": "Bonus", "interval": "1 YEAR", "currencyCode": "USD", "minValue": 10000, "maxValue": 20000 }
+        ]
+      }
+    }
+  ]
+}
