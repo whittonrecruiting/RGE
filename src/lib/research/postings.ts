@@ -24,6 +24,54 @@ export type CheckedPosting = {
   checkFailed?: boolean;
 };
 
+/** At most this much of a company job page is read when looking for the posting title. */
+export const PAGE_MAX_BYTES = 512 * 1024;
+
+/** Lower case, HTML entities for spaces and ampersands decoded, tags dropped, whitespace collapsed. */
+function normalizeText(text: string): string {
+  return text
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&amp;|&#38;/gi, "&")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+async function discard(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    // The body is not needed.
+  }
+}
+
+/** Reads the body as text, stopping after max bytes. */
+async function readCapped(res: Response, max: number): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  let read = 0;
+  try {
+    while (read < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value.byteLength > max - read ? value.subarray(0, max - read) : value;
+      read += chunk.byteLength;
+      text += decoder.decode(chunk, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Nothing more is needed from the body.
+    }
+  }
+  return text;
+}
+
 /** True when the URL's host is the company domain or a subdomain of it. */
 export function onCompanyDomain(url: string, companyDomain: string): boolean {
   const domain = companyDomain.trim().toLowerCase().replace(/^www\./, "");
@@ -90,15 +138,18 @@ export async function checkPosting(
         headers: { accept: "text/html,*/*" },
         signal: AbortSignal.timeout(ATS_TIMEOUT_MS),
       });
-      try {
-        await res.body?.cancel();
-      } catch {
-        // The body is not needed.
-      }
-      const ok = res.status === 200;
       // 5xx and 429 say nothing about the posting. Only 404 and 410 mean it is gone.
       // Other statuses (redirects, other 4xx) are simply unconfirmed.
       const failed = res.status >= 500 || res.status === 429;
+      // Many career sites (single-page apps, soft 404s) answer 200 for any path, so a 200 confirms
+      // the posting only when the page names it. No title means nothing to look for: unconfirmed.
+      let ok = false;
+      if (res.status === 200 && title?.trim()) {
+        const body = await readCapped(res, PAGE_MAX_BYTES);
+        ok = normalizeText(body).includes(normalizeText(title));
+      } else {
+        await discard(res);
+      }
       return {
         url,
         title,

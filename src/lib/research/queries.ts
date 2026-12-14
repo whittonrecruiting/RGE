@@ -30,7 +30,7 @@ import { mpcTitle } from "@/lib/mpc/schema";
 import { can } from "@/lib/permissions";
 import { getSettings } from "@/lib/settings/get";
 import { orderProspects } from "./rules";
-import { localDate, TAKEN_OUTCOME, type RunSummary } from "./run";
+import { localDate, PRE_RESEARCH_DROPS, type RunSummary } from "./run";
 import type { Score } from "./types";
 
 /** Views for the research screens. Every reader takes the signed-in member. */
@@ -140,7 +140,7 @@ async function countsByRunMpc(tx: Tx, runIds: string[]): Promise<Map<string, Buc
   const taken = await tx
     .select({ runId: researchCandidates.runId, mpcId: researchCandidates.mpcId, n: count() })
     .from(researchCandidates)
-    .where(and(inArray(researchCandidates.runId, runIds), eq(researchCandidates.outcome, TAKEN_OUTCOME)))
+    .where(and(inArray(researchCandidates.runId, runIds), inArray(researchCandidates.outcome, PRE_RESEARCH_DROPS)))
     .groupBy(researchCandidates.runId, researchCandidates.mpcId);
   for (const t of taken) get(t.runId, t.mpcId).dropped += t.n;
   for (const c of out.values()) c.found = c.clean + c.flagged;

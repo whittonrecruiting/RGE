@@ -77,6 +77,26 @@ describe("defaultGenerate tool path", () => {
   });
 });
 
+describe("defaultGenerate abort", () => {
+  test("passes the abort signal to the model call and reports the finished steps' usage when it is aborted", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+    provider.fail = false;
+    provider.text.mockReset();
+    provider.text.mockImplementation(async (opts: { abortSignal?: AbortSignal; onStepEnd?: (s: unknown) => void }) => {
+      opts.onStepEnd?.({ usage: { inputTokens: 300, outputTokens: 40 }, toolCalls: [{ toolName: "web_search" }] });
+      opts.onStepEnd?.({ usage: { inputTokens: 200, outputTokens: 10 }, toolCalls: [] });
+      throw new DOMException("The operation was aborted", "AbortError");
+    });
+    const controller = new AbortController();
+    const onUsage = vi.fn();
+    await expect(
+      defaultGenerate({ schema: z.object({}), system: "s", prompt: "p", tools: { web_search: {} }, model: MODELS.discovery, onUsage, abortSignal: controller.signal }),
+    ).rejects.toThrow(/aborted/);
+    expect(provider.text.mock.calls[0]![0].abortSignal).toBe(controller.signal);
+    expect(onUsage).toHaveBeenCalledWith({ inputTokens: 500, outputTokens: 50, webSearches: 1 });
+  });
+});
+
 describe("startOfLocalMonth", () => {
   test("is local midnight on the first, as a UTC instant", () => {
     expect(startOfLocalMonth(new Date("2026-12-14T12:00:00Z"), "America/Phoenix").toISOString()).toBe("2026-12-01T07:00:00.000Z");

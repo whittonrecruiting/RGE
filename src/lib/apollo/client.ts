@@ -14,7 +14,8 @@ export type ApolloMatch = {
   state: string | null;
 };
 
-export type ApolloErrorKind = "unauthorized" | "rate_limited" | "server" | "bad_request";
+/** credits_exhausted: HTTP 402, or a 4xx whose response says the account is out of credits. */
+export type ApolloErrorKind = "unauthorized" | "credits_exhausted" | "rate_limited" | "server" | "bad_request";
 
 /** Any failure from Apollo. The message carries the operation and HTTP status only, never the key or a response body. */
 export class ApolloError extends Error {
@@ -97,7 +98,13 @@ function parseSearch(raw: unknown): ApolloPerson[] {
   return out;
 }
 
-function kindFor(status: number): ApolloErrorKind {
+const CREDITS = /credit/i;
+/** At most this much of an error response is read, only to look for a credits message. */
+const ERROR_BODY_MAX_CHARS = 4_000;
+
+function kindFor(status: number, body = ""): ApolloErrorKind {
+  if (status === 402) return "credits_exhausted";
+  if (status >= 400 && status < 500 && status !== 429 && CREDITS.test(body)) return "credits_exhausted";
   if (status === 401 || status === 403) return "unauthorized";
   if (status === 429) return "rate_limited";
   if (status >= 500) return "server";
@@ -132,8 +139,18 @@ async function send(op: string, key: string, path: string, body?: unknown): Prom
       continue;
     }
     if (!res.ok) {
-      await drain(res);
-      throw new ApolloError(`Apollo ${op} failed: HTTP ${res.status}`, kindFor(res.status), res.status);
+      // A 4xx body is read only to tell a credits problem apart. It never goes into the error.
+      let body = "";
+      if (res.status >= 400 && res.status < 500) {
+        try {
+          body = (await res.text()).slice(0, ERROR_BODY_MAX_CHARS);
+        } catch {
+          body = "";
+        }
+      } else {
+        await drain(res);
+      }
+      throw new ApolloError(`Apollo ${op} failed: HTTP ${res.status}`, kindFor(res.status, body), res.status);
     }
     return res;
   }

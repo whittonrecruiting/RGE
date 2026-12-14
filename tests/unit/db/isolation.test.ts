@@ -207,7 +207,7 @@ describe("research tables", () => {
     }
     // Agency B cannot write rows for agency A, or point its own rows at A's run.
     await expect(
-      withAgency(b.id, (tx) => tx.insert(researchRuns).values({ agencyId: a.id, kind: "preview", runDate: "2026-12-02" })),
+      withAgency(b.id, (tx) => tx.insert(researchRuns).values({ agencyId: a.id, kind: "preview", runDate: "2026-12-02", paidLookups: false })),
     ).rejects.toThrow();
     await expect(
       withAgency(b.id, (tx) =>

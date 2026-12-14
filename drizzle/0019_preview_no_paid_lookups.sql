@@ -1,0 +1,1 @@
+ALTER TABLE "research_runs" ADD CONSTRAINT "research_runs_preview_no_paid_lookups" CHECK ("research_runs"."kind" <> 'preview' OR NOT "research_runs"."paid_lookups");

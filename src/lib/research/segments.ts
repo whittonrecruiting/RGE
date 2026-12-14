@@ -1,10 +1,12 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Tx } from "@/db/client";
-import { companies, companyDomains, firmUniverse, prospects } from "@/db/schema";
+import { companies, companyDomains, firmUniverse, prospects, researchRuns } from "@/db/schema";
 import type { CompanyProfile } from "./discover";
 
 const MAX_SEGMENTS = 20;
 const MAX_REVISIT = 20;
+/** The avoid list sent to discovery holds at most this many companies, most recent first. */
+export const MAX_AVOID = 150;
 
 /** Lower case, punctuation becomes spaces, spaces collapse. */
 function slug(text: string): string {
@@ -43,18 +45,23 @@ export type KnownFirms = {
 
 /**
  * What the agency already knows about these segments. `avoid` holds companies rejected in them
- * plus companies already prospected for this MPC. `revisit` holds up to 20 companies considered
- * in them and not yet prospected for this MPC. tx must come from withAgency.
+ * plus companies already prospected for this MPC, at most MAX_AVOID, most recent first. A prospect
+ * from a preview run, or one left in Needs research (fit unestablished, posting gone, no verified
+ * email and the like), does not count as prospected, so the company can be researched again.
+ * `revisit` holds up to 20 companies considered in them and not yet prospected for this MPC.
+ * tx must come from withAgency.
  */
 export async function loadKnownFirms(tx: Tx, mpcId: string, segments: string[]): Promise<KnownFirms> {
   if (segments.length === 0) return { avoid: [], revisit: [] };
   const domainOf = sql<string | null>`(select min(${companyDomains.domain}) from ${companyDomains} where ${companyDomains.companyId} = ${companies.id})`;
 
   const prospected = await tx
-    .select({ name: companies.name, domain: domainOf, companyId: companies.id })
+    .select({ name: companies.name, domain: domainOf, companyId: companies.id, at: prospects.createdAt })
     .from(prospects)
     .innerJoin(companies, eq(companies.id, prospects.companyId))
-    .where(eq(prospects.mpcId, mpcId));
+    .innerJoin(researchRuns, eq(researchRuns.id, prospects.runId))
+    .where(and(eq(prospects.mpcId, mpcId), ne(researchRuns.kind, "preview"), ne(prospects.bucket, "needs_research")))
+    .orderBy(desc(prospects.createdAt));
   const prospectedIds = new Set(prospected.map((p) => p.companyId));
 
   const universe = await tx
@@ -65,26 +72,34 @@ export async function loadKnownFirms(tx: Tx, mpcId: string, segments: string[]):
       profile: companies.profile,
       status: firmUniverse.status,
       reason: firmUniverse.reason,
+      at: firmUniverse.updatedAt,
     })
     .from(firmUniverse)
     .innerJoin(companies, eq(companies.id, firmUniverse.companyId))
     .where(inArray(firmUniverse.segment, segments))
     .orderBy(asc(companies.name));
 
-  const avoid = new Map<string, { name: string; domain: string; reason: string }>();
+  const avoid = new Map<string, { name: string; domain: string; reason: string; at: Date }>();
   for (const p of prospected) {
-    if (p.domain) avoid.set(p.companyId, { name: p.name, domain: p.domain, reason: "already prospected for this candidate" });
+    // Rows come most recent first, so the first one seen for a company is its latest.
+    if (p.domain && !avoid.has(p.companyId)) avoid.set(p.companyId, { name: p.name, domain: p.domain, reason: "already prospected for this candidate", at: p.at });
   }
   const revisit = new Map<string, { name: string; domain: string; profile: CompanyProfile | null }>();
   for (const u of universe) {
     if (!u.domain) continue;
     if (u.status === "rejected") {
-      avoid.set(u.companyId, { name: u.name, domain: u.domain, reason: u.reason ?? "rejected before" });
+      const prev = avoid.get(u.companyId);
+      const at = prev && prev.at > u.at ? prev.at : u.at;
+      avoid.set(u.companyId, { name: u.name, domain: u.domain, reason: u.reason ?? "rejected before", at });
     } else if (u.status === "considered" && !prospectedIds.has(u.companyId) && !avoid.has(u.companyId)) {
       if (revisit.size < MAX_REVISIT) revisit.set(u.companyId, { name: u.name, domain: u.domain, profile: (u.profile as CompanyProfile | null) ?? null });
     }
   }
   // A company rejected in one segment and considered in another stays avoided.
   for (const id of avoid.keys()) revisit.delete(id);
-  return { avoid: [...avoid.values()], revisit: [...revisit.values()] };
+  const avoidList = [...avoid.values()]
+    .sort((a, b) => b.at.getTime() - a.at.getTime())
+    .slice(0, MAX_AVOID)
+    .map(({ name, domain, reason }) => ({ name, domain, reason }));
+  return { avoid: avoidList, revisit: [...revisit.values()] };
 }

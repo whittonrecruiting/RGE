@@ -56,13 +56,22 @@ describe("research grants", () => {
   test("daily runs are unique per agency and local date, previews are not", async () => {
     const { a } = await setup();
     const run = (kind: "daily" | "preview", runDate: string) =>
-      withAgency(a.id, (tx) => tx.insert(researchRuns).values({ agencyId: a.id, kind, runDate }));
+      withAgency(a.id, (tx) => tx.insert(researchRuns).values({ agencyId: a.id, kind, runDate, paidLookups: kind === "daily" }));
     await run("daily", "2026-12-01");
     await rejectsWith(run("daily", "2026-12-01"), /duplicate key|unique/);
     await run("daily", "2026-12-02");
     await run("preview", "2026-12-01");
     await run("preview", "2026-12-01");
     expect(await withAgency(a.id, (tx) => tx.select().from(researchRuns))).toHaveLength(4);
+  });
+
+  test("a preview run can never pay for lookups", async () => {
+    const { a } = await setup();
+    await rejectsWith(
+      withAgency(a.id, (tx) => tx.insert(researchRuns).values({ agencyId: a.id, kind: "preview", runDate: "2026-12-01", paidLookups: true })),
+      /research_runs_preview_no_paid_lookups|check constraint/,
+    );
+    await withAgency(a.id, (tx) => tx.insert(researchRuns).values({ agencyId: a.id, kind: "preview", runDate: "2026-12-01", paidLookups: false }));
   });
 
   test("a preview run must be started by a member of the agency", async () => {
@@ -73,6 +82,7 @@ describe("research grants", () => {
           agencyId: a.id,
           kind: "preview",
           runDate: "2026-12-01",
+          paidLookups: false,
           startedBy: "00000000-0000-4000-8000-000000000000",
         }),
       ),

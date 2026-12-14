@@ -5,7 +5,7 @@ import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzl
 import { agencies, mpcs, researchCandidates, researchRunMpcs, researchRuns } from "@/db/schema";
 import { withAgency } from "@/db/with-agency";
 import { withSystem } from "@/db/with-system";
-import { getGenerate } from "@/lib/ai/models";
+import { getGenerate, type GenerateFn } from "@/lib/ai/models";
 import { apolloApi } from "@/lib/apollo/client";
 import { loadApolloKey } from "@/lib/apollo/connection";
 import { getSettings } from "@/lib/settings/get";
@@ -383,21 +383,36 @@ async function recheckDaily(agencyId: string, settings: Settings, deps: Resolved
   if (run) await recheckPostings(agencyId, run.id, deps.now(), { fetchImpl: deps.fetchImpl, deadline: until });
 }
 
+/** Wraps a GenerateFn so each call is aborted at the deadline (a caller's own signal also counts). */
+export function boundedGenerate(generate: GenerateFn, deadline: number): GenerateFn {
+  return (async (args: Parameters<GenerateFn>[0]) => {
+    const byDeadline = AbortSignal.timeout(Math.max(0, Math.floor(deadline - Date.now())));
+    const abortSignal = args.abortSignal ? AbortSignal.any([args.abortSignal, byDeadline]) : byDeadline;
+    return generate({ ...args, abortSignal });
+  }) as GenerateFn;
+}
+
 /**
  * One tick over every enabled agency: ensure today's daily run, settle unfinished runs, work the
  * queue (discovery first, then candidates), and settle again so finished runs are closed.
  */
 export async function runResearchTick(deadline: number, deps: TickDeps = {}): Promise<{ agencies: number; steps: number }> {
+  const generate = deps.generate ?? getGenerate();
   const resolved: Resolved = {
     apollo: deps.apollo ?? apolloApi(),
-    generate: deps.generate ?? getGenerate(),
+    // Every discovery and contact AI call is cancelled at the tick deadline, which leaves the time
+    // before the function is killed to record what the call used.
+    generate: boundedGenerate(generate, deadline),
     fetchImpl: deps.fetchImpl ?? fetch,
     now: deps.now ?? (() => new Date()),
     processCandidate: deps.processCandidate ?? realProcessCandidate,
     runDiscovery: deps.runDiscovery ?? realRunDiscovery,
     minRemainingMs: deps.minRemainingMs ?? { discovery: DISCOVERY_MIN_MS, candidate: CANDIDATE_MIN_MS },
   };
-  const agencyRows = await withSystem((tx) => tx.select({ id: agencies.id }).from(agencies).where(eq(agencies.enabled, true)));
+  // Ordered by id so the rotation below always starts from the same list.
+  const agencyRows = await withSystem((tx) =>
+    tx.select({ id: agencies.id }).from(agencies).where(eq(agencies.enabled, true)).orderBy(asc(agencies.id)),
+  );
   for (const agency of agencyRows) {
     if (Date.now() > deadline) break;
     try {

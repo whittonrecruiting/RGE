@@ -94,6 +94,22 @@ describe("apollo client", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("402, or a 4xx that says credits, becomes credits_exhausted without the body in the message", async () => {
+    fetchMock.mockResolvedValue(json(402, {}));
+    const paid = await createApolloApi().matchPerson(KEY, { id: "x" }).then(() => null, (e: unknown) => e);
+    expect((paid as ApolloError).kind).toBe("credits_exhausted");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(json(422, { error: "You have insufficient credits to perform this action" }));
+    const words = await createApolloApi().matchPerson(KEY, { id: "x" }).then(() => null, (e: unknown) => e);
+    expect((words as ApolloError).kind).toBe("credits_exhausted");
+    expect((words as ApolloError).message).toBe("Apollo people match failed: HTTP 422");
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(json(403, { error: "Credits exhausted for this plan" }));
+    const forbidden = await createApolloApi().searchPeople(KEY, query).then(() => null, (e: unknown) => e);
+    expect((forbidden as ApolloError).kind).toBe("credits_exhausted");
+  });
+
   it("retries once on 5xx, then reports server", async () => {
     fetchMock.mockResolvedValueOnce(json(503, {})).mockResolvedValueOnce(json(200, fixture("apollo-search.json")));
     expect(await createApolloApi().searchPeople(KEY, query)).toHaveLength(2);

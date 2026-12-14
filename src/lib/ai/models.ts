@@ -45,23 +45,41 @@ export type GenerateFn = <T>(args: {
   /** Defaults to MODELS.extract. */
   model?: ModelId;
   onUsage?: (usage: AiUsage) => void;
+  /** Cancels the call, for example when the cron tick's deadline is near. */
+  abortSignal?: AbortSignal;
 }) => Promise<T>;
 
 const count = (n: number | undefined) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.round(n) : 0);
 
-export const defaultGenerate: GenerateFn = async ({ schema, system, prompt, tools, model = MODELS.extract, onUsage }) => {
+export const defaultGenerate: GenerateFn = async ({ schema, system, prompt, tools, model = MODELS.extract, onUsage, abortSignal }) => {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new Error("ANTHROPIC_API_KEY is not set. Set it in .env.local to use AI extraction.");
   }
   if (tools && Object.keys(tools).length > 0) {
-    const result = await generateText({
-      model: anthropic(model),
-      system,
-      prompt,
-      tools: tools as ToolSet,
-      output: Output.object({ schema }),
-      stopWhen: isStepCount(6),
-    });
+    // Steps that finished are summed as they end, so a call that is aborted or fails part way still
+    // reports what its finished steps used. The step in flight when it stopped reports nothing: the
+    // SDK gives no usage for it.
+    const partial: AiUsage = { inputTokens: 0, outputTokens: 0, webSearches: 0 };
+    let result;
+    try {
+      result = await generateText({
+        model: anthropic(model),
+        system,
+        prompt,
+        tools: tools as ToolSet,
+        output: Output.object({ schema }),
+        stopWhen: isStepCount(6),
+        abortSignal,
+        onStepEnd: (step) => {
+          partial.inputTokens += count(step.usage?.inputTokens);
+          partial.outputTokens += count(step.usage?.outputTokens);
+          partial.webSearches += (step.toolCalls ?? []).filter((c) => c.toolName === "web_search").length;
+        },
+      });
+    } catch (e) {
+      onUsage?.(partial);
+      throw e;
+    }
     // result.usage and result.toolCalls cover the last step only; the model may search in earlier steps.
     onUsage?.({
       inputTokens: count(result.totalUsage?.inputTokens),
@@ -73,7 +91,8 @@ export const defaultGenerate: GenerateFn = async ({ schema, system, prompt, tool
     });
     return result.output;
   }
-  const result = await generateObject({ model: anthropic(model), schema, system, prompt });
+  // A single call: when it is aborted the SDK reports no usage for it, so nothing is recorded.
+  const result = await generateObject({ model: anthropic(model), schema, system, prompt, abortSignal });
   onUsage?.({ inputTokens: count(result.usage?.inputTokens), outputTokens: count(result.usage?.outputTokens), webSearches: 0 });
   return result.object;
 };

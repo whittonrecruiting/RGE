@@ -134,6 +134,13 @@
       "when": 1797274221956,
       "tag": "0018_rls_research",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797284286333,
+      "tag": "0019_preview_no_paid_lookups",
+      "breakpoints": true
     }
   ]
 }

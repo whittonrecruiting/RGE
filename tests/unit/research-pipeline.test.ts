@@ -466,6 +466,85 @@ describe("processCandidate", () => {
     expect(conn.status).toBe("failing");
   });
 
+  test("Apollo credits used up mark the key failing with a plain reason and send the rest to Needs research, with no retry", async () => {
+    const ctx = await setup();
+    const apollo = fakeApollo({ matchThrows: new ApolloError("Apollo people match failed: HTTP 402", "credits_exhausted", 402) });
+    const first = await addCandidate(ctx, discovered());
+    const second = await addCandidate(ctx, discovered({ name: "Second Example", domain: "second.example.net" }));
+
+    // Handled, not rethrown: the tick does not retry it.
+    expect(await processCandidate(a.id, first, deps(apollo))).toBe("done");
+    const before = calls(apollo);
+    expect(await processCandidate(a.id, second, deps(apollo))).toBe("done");
+    expect(calls(apollo)).toBe(before);
+    for (const id of [first, second]) {
+      const { prospect, candidate } = await prospectFor(id);
+      expect(candidate.status).toBe("done");
+      expect(prospect.bucket).toBe("needs_research");
+      expect(prospect.codes).toContain("provider_failing");
+    }
+    const [conn] = await owner((tx) => tx.select().from(integrationConnections));
+    expect(conn).toMatchObject({ status: "failing", lastError: "Apollo credits are used up" });
+  });
+
+  test("a person this agency already matched reuses the stored work email with no paid match", async () => {
+    const ctx = await setup();
+    const companyId = await seedCompany("Example Legal LLP", DOMAIN);
+    await owner(async (tx) => {
+      const [c] = await tx
+        .insert(contacts)
+        .values({ agencyId: a.id, email: `pat@${DOMAIN}`, companyId, name: "Pat Example", apolloPersonId: "p1" })
+        .returning();
+      // An earlier run (another MPC) recorded the tier the paid match gave.
+      const [other] = await tx.insert(mpcs).values({ agencyId: a.id, ownerUserId: a.recruiterId, headlineRole: "Tax Manager", location: "Phoenix, AZ", yearsExperience: 8, specialtyTags: ["Tax"] })
+        .returning();
+      const [old] = await tx.insert(researchRuns).values({ agencyId: a.id, kind: "daily", runDate: "2026-12-10" }).returning();
+      await tx.insert(prospects).values({
+        agencyId: a.id,
+        runId: old.id,
+        mpcId: other.id,
+        companyId,
+        contactId: c.id,
+        kind: "speculative",
+        bucket: "clean",
+        emailTier: "T1",
+        whyCompany: "x",
+      });
+    });
+    const apollo = fakeApollo();
+    const id = await addCandidate(ctx, discovered());
+    expect(await processCandidate(a.id, id, deps(apollo))).toBe("done");
+    expect(apollo.matches).toHaveLength(0);
+    const { prospect } = await prospectFor(id);
+    expect(prospect).toMatchObject({ bucket: "clean", emailTier: "T1" });
+    expect(prospect.contactId).not.toBeNull();
+    const usage = await owner((tx) => tx.select().from(providerUsage).where(eq(providerUsage.operation, "match")));
+    expect(usage).toHaveLength(0);
+    const logs = await owner((tx) => tx.select().from(researchLog).where(and(eq(researchLog.candidateId, id), eq(researchLog.step, "apollo_match"))));
+    expect(logs).toHaveLength(1);
+    expect(logs[0]!.output).toMatchObject({ reused: true, tier: "T1", tierFrom: "prospect" });
+  });
+
+  test("a stored email with no recorded tier is reused as T6, and an email off the company domain is not reused", async () => {
+    const ctx = await setup();
+    const companyId = await seedCompany("Example Legal LLP", DOMAIN);
+    await owner((tx) => tx.insert(contacts).values({ agencyId: a.id, email: `pat@${DOMAIN}`, companyId, apolloPersonId: "p1" }));
+    const apollo = fakeApollo();
+    const id = await addCandidate(ctx, discovered());
+    await processCandidate(a.id, id, deps(apollo));
+    expect(apollo.matches).toHaveLength(0);
+    const { prospect } = await prospectFor(id);
+    expect(prospect).toMatchObject({ bucket: "needs_research", emailTier: "T6" });
+    expect(prospect.codes).toContain("no_verified_email");
+
+    // The same person id stored with an address on another domain is a different job: matched again.
+    const ctx2 = await setup({ run: { runDate: "2026-12-15" }, apolloKey: false });
+    await owner((tx) => tx.update(contacts).set({ email: "pat@elsewhere.example.org" }));
+    const id2 = await addCandidate(ctx2, discovered());
+    await processCandidate(a.id, id2, deps(apollo));
+    expect(apollo.matches).toHaveLength(1);
+  });
+
   test("rate limits rethrow so the tick can retry", async () => {
     const ctx = await setup();
     const apollo = fakeApollo({ matchThrows: new ApolloError("Apollo people match failed: HTTP 429", "rate_limited", 429) });
@@ -550,7 +629,7 @@ describe("processCandidate", () => {
   test("a confirmed live posting is stored as advertised with its posting", async () => {
     const ctx = await setup();
     const url = `https://${DOMAIN}/careers/litigation-associate`;
-    const fetchImpl = okFetch({ [url]: () => new Response("<html></html>", { status: 200 }) });
+    const fetchImpl = okFetch({ [url]: () => new Response("<html><h1>Litigation\n  Associate</h1></html>", { status: 200 }) });
     const id = await addCandidate(
       ctx,
       discovered({ kind: "advertised", postingUrl: url, postingTitle: "Litigation Associate", scores: { specialty: 3, seniority: 2, location: 2, hiringSignal: 2 } }),

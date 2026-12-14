@@ -51,6 +51,13 @@ export const STOP_OUT_OF_TIME = "Ran out of time before the send window closed";
 export const STOP_PREVIEW_EXPIRED = "The preview did not finish on the day it started";
 /** The candidate outcome for a company another run MPC took (Call 4). */
 export const TAKEN_OUTCOME = "taken_by_higher_priority";
+/**
+ * The candidate outcome for a company that already has an open Clean or Flagged prospect for this
+ * MPC from an earlier daily run. It is not researched again, so no paid lookup is repeated for it.
+ */
+export const PROSPECTED_OUTCOME = "already_prospected";
+/** Candidate outcomes that count as dropped before research. */
+export const PRE_RESEARCH_DROPS = [TAKEN_OUTCOME, PROSPECTED_OUTCOME];
 
 function localParts(now: Date, timeZone: string) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -245,6 +252,11 @@ export async function recheckPostings(
   return checkedCount;
 }
 
+/** Companies asked of discovery for a run MPC: twice its target, at least 1, at most MAX_DISCOVERY_LIMIT. */
+export function discoveryLimit(target: number): number {
+  return Math.max(1, Math.min(MAX_DISCOVERY_LIMIT, target * 2));
+}
+
 export type DiscoveryDeps = { generate: GenerateFn; now: () => Date };
 
 /**
@@ -303,11 +315,13 @@ export async function runDiscovery(agencyId: string, runMpcId: string, deps: Dis
     facts: loaded.facts.map((f) => f.text),
     avoidCompanies: loaded.restrictions.map((r) => r.value),
   };
+  // Twice the target leaves room for companies the filters drop, up to the discovery maximum.
+  const limit = discoveryLimit(runMpc.target);
   let usage: AiUsage = NO_USAGE;
   let result: Awaited<ReturnType<typeof discoverCompanies>> | null = null;
   let failure: unknown = null;
   try {
-    result = await discoverCompanies(input, known, MAX_DISCOVERY_LIMIT, { generate: deps.generate, onUsage: (u) => (usage = u) });
+    result = await discoverCompanies(input, known, limit, { generate: deps.generate, onUsage: (u) => (usage = u) });
   } catch (e) {
     failure = e;
   }
@@ -318,7 +332,7 @@ export async function runDiscovery(agencyId: string, runMpcId: string, deps: Dis
       runId: run.id,
       mpcId: mpc.id,
       step: "discovery",
-      input: { model: MODELS.discovery, segments, limit: MAX_DISCOVERY_LIMIT, avoid: known.avoid.length, revisit: known.revisit.length, facts: input.facts.length },
+      input: { model: MODELS.discovery, segments, limit, avoid: known.avoid.length, revisit: known.revisit.length, facts: input.facts.length },
       output: result ? { companies: result.companies, shortfallNote: result.shortfallNote } : undefined,
       error: failure ? message(failure) : undefined,
     });
@@ -364,9 +378,48 @@ async function queueCandidates(
       })
       .from(researchCandidates)
       .where(and(eq(researchCandidates.runId, runId), ne(researchCandidates.mpcId, runMpc.mpcId)));
+    // Domains with an open Clean or Flagged prospect for this MPC from an earlier daily run. Previews
+    // and Needs research rows do not count: those companies may be researched again.
+    const openDomains = await tx
+      .select({ domain: companyDomains.domain })
+      .from(prospects)
+      .innerJoin(researchRuns, eq(researchRuns.id, prospects.runId))
+      .innerJoin(companyDomains, eq(companyDomains.companyId, prospects.companyId))
+      .where(
+        and(
+          eq(prospects.mpcId, runMpc.mpcId),
+          eq(prospects.status, "open"),
+          inArray(prospects.bucket, ["clean", "flagged"]),
+          ne(researchRuns.kind, "preview"),
+          ne(prospects.runId, runId),
+        ),
+      );
+    const prospected = new Set(openDomains.map((r) => r.domain.trim().toLowerCase()));
 
     for (const c of companies) {
       const domain = c.domain.trim().toLowerCase();
+      if (prospected.has(domain)) {
+        const [row] = await tx
+          .insert(researchCandidates)
+          .values({
+            agencyId,
+            runId,
+            runMpcId: runMpc.id,
+            mpcId: runMpc.mpcId,
+            companyName: c.name,
+            domain,
+            kind: c.kind,
+            discovered: c,
+            status: "done",
+            outcome: PROSPECTED_OUTCOME,
+          })
+          .onConflictDoNothing()
+          .returning({ id: researchCandidates.id });
+        if (row) {
+          await logStep(tx, { agencyId, runId, mpcId: runMpc.mpcId, candidateId: row.id, step: "result", input: { domain }, output: { status: "done", drop: PROSPECTED_OUTCOME } });
+        }
+        continue;
+      }
       const holders = others.filter((o) => o.domain === domain && o.outcome !== TAKEN_OUTCOME);
       let taken = false;
       if (holders.length > 0) {
@@ -434,7 +487,7 @@ export async function closeRunMpc(tx: Tx, runMpcId: string, reason: string): Pro
 }
 
 /** How each code reads in a shortfall reason: "Found 3 of 10: 6 outside the area, 4 without a verified email". */
-const SHORTFALL_TEXT: Record<DropCode | NeedsCode, string> = {
+const SHORTFALL_TEXT: Record<DropCode | NeedsCode | typeof PROSPECTED_OUTCOME, string> = {
   do_not_contact: "on the do-not-contact list",
   recruiting_firm: "recruiting firms",
   mpc_excluded_company: "excluded for this candidate",
@@ -443,6 +496,7 @@ const SHORTFALL_TEXT: Record<DropCode | NeedsCode, string> = {
   already_pitched_for_mpc: "already pitched for this candidate",
   rejected_before: "rejected this candidate before",
   taken_by_higher_priority: "taken by a higher-priority MPC today",
+  already_prospected: "already prospected for this candidate",
   location: "outside the area",
   license_region: "needing a license in an excluded region",
   employer_type: "the wrong employer type",
@@ -461,14 +515,15 @@ const SHORTFALL_TEXT: Record<DropCode | NeedsCode, string> = {
   budget_reached: "not looked up because the monthly budget was reached",
 };
 
-const isShortfallCode = (c: string): c is DropCode | NeedsCode => c in SHORTFALL_TEXT;
+type ShortfallCode = keyof typeof SHORTFALL_TEXT;
+const isShortfallCode = (c: string): c is ShortfallCode => c in SHORTFALL_TEXT;
 
 /** "Found 3 of 10: 6 outside the area, 4 without a verified email. <discovery note>" */
 export function shortfallReason(found: number, target: number, codeCounts: Map<string, number>, note: string | null): string {
   const parts = [...codeCounts.entries()]
     .filter(([c, n]) => n > 0 && isShortfallCode(c))
     .sort((x, y) => y[1] - x[1])
-    .map(([c, n]) => `${n} ${SHORTFALL_TEXT[c as DropCode | NeedsCode]}`);
+    .map(([c, n]) => `${n} ${SHORTFALL_TEXT[c as ShortfallCode]}`);
   let text = `Found ${found} of ${target}`;
   if (parts.length > 0) text += `: ${parts.join(", ")}`;
   const cleanNote = note?.replace(/\s*—\s*/g, ", ").trim();
@@ -512,11 +567,11 @@ export async function finishRun(agencyId: string, runId: string): Promise<void> 
       .select({ mpcId: prospects.mpcId, bucket: prospects.bucket, codes: prospects.codes })
       .from(prospects)
       .where(eq(prospects.runId, runId));
-    const taken = await tx
-      .select({ mpcId: researchCandidates.mpcId, n: count() })
+    const preDropped = await tx
+      .select({ mpcId: researchCandidates.mpcId, outcome: researchCandidates.outcome, n: count() })
       .from(researchCandidates)
-      .where(and(eq(researchCandidates.runId, runId), eq(researchCandidates.outcome, TAKEN_OUTCOME)))
-      .groupBy(researchCandidates.mpcId);
+      .where(and(eq(researchCandidates.runId, runId), inArray(researchCandidates.outcome, PRE_RESEARCH_DROPS)))
+      .groupBy(researchCandidates.mpcId, researchCandidates.outcome);
 
     const summary: RunSummary = { target: 0, found: 0, clean: 0, flagged: 0, needsResearch: 0, dropped: 0, apolloMatches: 0, aiCostUsd: 0 };
     for (const rm of runMpcRows) {
@@ -524,13 +579,15 @@ export async function finishRun(agencyId: string, runId: string): Promise<void> 
       const clean = mine.filter((p) => p.bucket === "clean").length;
       const flagged = mine.filter((p) => p.bucket === "flagged").length;
       const found = clean + flagged;
-      const takenN = taken.find((t) => t.mpcId === rm.mpcId)?.n ?? 0;
+      const preN = (outcome: string) => preDropped.find((t) => t.mpcId === rm.mpcId && t.outcome === outcome)?.n ?? 0;
+      const takenN = preN(TAKEN_OUTCOME);
+      const prospectedN = preN(PROSPECTED_OUTCOME);
       summary.target += rm.target;
       summary.found += found;
       summary.clean += clean;
       summary.flagged += flagged;
       summary.needsResearch += mine.filter((p) => p.bucket === "needs_research").length;
-      summary.dropped += mine.filter((p) => p.bucket === "drop").length + takenN;
+      summary.dropped += mine.filter((p) => p.bucket === "drop").length + takenN + prospectedN;
 
       // A reason set earlier (budget reached, discovery failed) is kept.
       let reason = rm.shortfallReason;
@@ -541,6 +598,7 @@ export async function finishRun(agencyId: string, runId: string): Promise<void> 
           for (const c of new Set(p.codes)) counts.set(c, (counts.get(c) ?? 0) + 1);
         }
         if (takenN > 0) counts.set(TAKEN_OUTCOME, takenN);
+        if (prospectedN > 0) counts.set(PROSPECTED_OUTCOME, prospectedN);
         reason = shortfallReason(found, rm.target, counts, rm.discoveryNote);
       }
       await tx

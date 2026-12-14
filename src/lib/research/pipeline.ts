@@ -1,4 +1,4 @@
-import { and, count, eq, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Tx } from "@/db/client";
 import {
   companies,
@@ -20,7 +20,7 @@ import { recordSystemAiUsage, recruiterMonthCostUsd, RESEARCH_COST_CEILING_USD }
 import { ApolloError, type ApolloApi } from "@/lib/apollo/client";
 import { APOLLO_PROVIDER, loadApolloKey, markApolloFailing } from "@/lib/apollo/connection";
 import { companyActivity, doNotContactMatch, lastContactAt, suppressionFor } from "@/lib/ledger/checks";
-import { domainMatches, normalizeCompanyName, normalizeDomain } from "@/lib/ledger/normalize";
+import { domainMatches, domainOf, isFreemail, normalizeCompanyName, normalizeDomain } from "@/lib/ledger/normalize";
 import { ensureCompany, ownDomains, recordEvents } from "@/lib/ledger/record";
 import { getSettings } from "@/lib/settings/get";
 import type { Settings } from "@/lib/settings-defaults";
@@ -39,6 +39,7 @@ export const UNIVERSE_REJECT_CODES: DropCode[] = ["do_not_contact", "recruiting_
 
 const DAY_MS = 86_400_000;
 const FAILING_REASON = "Apollo rejected the key. Check it in Settings.";
+const CREDITS_REASON = "Apollo credits are used up";
 
 /** Checkpoints saved on research_candidates.state. Each external result lands here before the next step runs. */
 type State = {
@@ -436,6 +437,17 @@ export async function processCandidate(agencyId: string, candidateId: string, de
   // Step 7: email. A preview never pays for a lookup.
   if (preview) return finish({ needs: ["preview_no_lookup"], infos: checks.infos });
   if (!st.email) {
+    // A person this agency already matched keeps the work email stored for them: no paid match again.
+    const personId = dm.source === "apollo" ? dm.personId : null;
+    const known = personId ? await withAgency(agencyId, (tx) => storedEmailFor(tx, personId, domain)) : null;
+    if (known) {
+      await withAgency(agencyId, async (tx) => {
+        await save(tx, { email: known.lookup });
+        await log(tx, "apollo_match", { id: personId }, { reused: true, contactId: known.contactId, email: known.lookup.email, tier: known.lookup.tier, tierFrom: known.tierFrom });
+      });
+    }
+  }
+  if (!st.email) {
     if (!ctx.apollo || ctx.apollo.status === "failing") return finish({ needs: ["provider_failing"], infos: checks.infos });
     const rec = new Recorder();
     let email: EmailLookup;
@@ -535,7 +547,45 @@ export async function processCandidate(agencyId: string, candidateId: string, de
   });
 }
 
-/** Unauthorized: mark the key failing and finish as Needs research. Anything else is rethrown for the tick to retry. */
+/**
+ * The work email this agency already stored for an Apollo person, on the company's domain, or null.
+ * contacts keeps no tier, so the tier is the one the latest prospect with this contact recorded;
+ * nothing stores a verification status, so with no such prospect it is T6 (unverified).
+ */
+async function storedEmailFor(
+  tx: Tx,
+  personId: string,
+  domain: string,
+): Promise<{ lookup: EmailLookup; contactId: string; tierFrom: "prospect" | "none" } | null> {
+  const rows = await tx
+    .select({ id: contacts.id, email: contacts.email, name: contacts.name })
+    .from(contacts)
+    .where(eq(contacts.apolloPersonId, personId))
+    .orderBy(desc(contacts.updatedAt));
+  const contact = rows.find((r) => {
+    const d = domainOf(r.email);
+    return !isFreemail(d) && domainMatches(d, domain);
+  });
+  if (!contact) return null;
+  const [prior] = await tx
+    .select({ tier: prospects.emailTier })
+    .from(prospects)
+    .where(and(eq(prospects.contactId, contact.id), isNotNull(prospects.emailTier)))
+    .orderBy(desc(prospects.createdAt))
+    .limit(1);
+  const tier: EmailTier = prior?.tier ?? "T6";
+  return {
+    lookup: { email: contact.email, tier, name: contact.name, apolloPersonId: personId, rawStatus: null },
+    contactId: contact.id,
+    tierFrom: prior?.tier ? "prospect" : "none",
+  };
+}
+
+/**
+ * Unauthorized or out of credits: mark the key failing and finish as Needs research, with no retry.
+ * The candidates after it then see a failing key and go to Needs research too. Anything else is
+ * rethrown for the tick to retry.
+ */
 async function handleProviderError(
   e: unknown,
   rec: Recorder,
@@ -544,9 +594,10 @@ async function handleProviderError(
   finish: (o: Outcome) => Promise<"done" | "parked">,
   infos: InfoCode[],
 ): Promise<"done" | "parked"> {
-  const unauthorized = e instanceof ApolloError && e.kind === "unauthorized";
+  const credits = e instanceof ApolloError && e.kind === "credits_exhausted";
+  const unauthorized = credits || (e instanceof ApolloError && e.kind === "unauthorized");
   // Marking the key failing commits on its own, so a failed audit write cannot undo it.
-  if (unauthorized) await withAgency(ctx.run.agencyId, (tx) => markApolloFailing(tx, FAILING_REASON));
+  if (unauthorized) await withAgency(ctx.run.agencyId, (tx) => markApolloFailing(tx, credits ? CREDITS_REASON : FAILING_REASON));
   await withAgency(ctx.run.agencyId, (tx) => rec.flush(tx, ctx, candidateId));
   if (!unauthorized) throw e;
   return finish({ needs: ["provider_failing"], infos });

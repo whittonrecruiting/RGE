@@ -27,6 +27,8 @@ import { mpcTitle } from "@/lib/mpc/schema";
 import { mpcResearch } from "@/lib/research/queries";
 
 export const metadata: Metadata = { title: "MPC" };
+/** The preview action runs a research tick in after(), which assumes the 300-second limit. */
+export const maxDuration = 300;
 
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ review?: string }> };
 

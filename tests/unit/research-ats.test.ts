@@ -7,7 +7,7 @@ import workdayFixture from "../fixtures/research/ats-workday.json";
 import { companies, postings } from "@/db/schema";
 import { withAgency } from "@/db/with-agency";
 import { detectAts } from "@/lib/research/ats/detect";
-import { checkPosting, upsertPosting, type CheckedPosting } from "@/lib/research/postings";
+import { checkPosting, PAGE_MAX_BYTES, upsertPosting, type CheckedPosting } from "@/lib/research/postings";
 import { createTestDb, seedAgencies } from "../helpers/test-db";
 
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -185,11 +185,11 @@ describe("checkPosting", () => {
     expect(JSON.parse(calls[0]!.body!)).toEqual({ limit: 20, offset: 0, searchText: "Tax Manager" });
   });
 
-  test("a job on the company's own site is confirmed when it returns 200", async () => {
+  test("a job on the company's own site is confirmed when a 200 page names the posting", async () => {
     const url = "https://www.examplefirm.example.com/careers/associate";
     const ok = await checkPosting(
-      { url, title: "Associate", companyDomain: "examplefirm.example.com" },
-      { fetchImpl: fakeFetch({ [url]: () => new Response("<html></html>", { status: 200 }) }), now: NOW },
+      { url, title: "Senior  Litigation Associate", companyDomain: "examplefirm.example.com" },
+      { fetchImpl: fakeFetch({ [url]: () => new Response("<html><h1>SENIOR litigation\n<span>Associate</span></h1></html>", { status: 200 }) }), now: NOW },
     );
     expect(ok).toMatchObject({ source: "company_site", live: true, confirmed: true });
     const gone = await checkPosting(
@@ -333,12 +333,33 @@ describe("upsertPosting", () => {
     });
   });
 
+  test("a company-site 200 that does not name the posting (an SPA shell or soft 404) is unconfirmed, not failed", async () => {
+    const url = "https://www.examplefirm.example.com/careers/associate";
+    const shell = () => new Response('<html><div id="root"></div><script src="/app.js"></script></html>', { status: 200 });
+    const spa = await checkPosting({ url, title: "Associate", companyDomain: "examplefirm.example.com" }, { fetchImpl: fakeFetch({ [url]: shell }), now: NOW });
+    expect(spa).toMatchObject({ source: "company_site", live: false, confirmed: false });
+    expect(spa.checkFailed).toBeUndefined();
+    const noTitle = await checkPosting(
+      { url, title: null, companyDomain: "examplefirm.example.com" },
+      { fetchImpl: fakeFetch({ [url]: () => new Response("<h1>Associate</h1>", { status: 200 }) }), now: NOW },
+    );
+    expect(noTitle).toMatchObject({ source: "company_site", live: false, confirmed: false });
+    expect(noTitle.checkFailed).toBeUndefined();
+  });
+
+  test("a company-site page is read only up to PAGE_MAX_BYTES when looking for the title", async () => {
+    const url = "https://www.examplefirm.example.com/careers/associate";
+    const late = () => new Response(`<html>${"x".repeat(PAGE_MAX_BYTES)}<h1>Associate</h1></html>`, { status: 200 });
+    const r = await checkPosting({ url, title: "Associate", companyDomain: "examplefirm.example.com" }, { fetchImpl: fakeFetch({ [url]: late }), now: NOW });
+    expect(r).toMatchObject({ live: false, confirmed: false });
+  });
+
   test("a company-site 503 keeps the stored live value", async () => {
     const { agencyId, companyId } = await setup();
     const url = "https://www.examplefirm.example.com/careers/associate";
     const live = await checkPosting(
       { url, title: "Associate", companyDomain: "examplefirm.example.com" },
-      { fetchImpl: fakeFetch({ [url]: () => new Response("ok", { status: 200 }) }), now: NOW },
+      { fetchImpl: fakeFetch({ [url]: () => new Response("<h1>Associate</h1>", { status: 200 }) }), now: NOW },
     );
     const first = await withAgency(agencyId, (tx) => upsertPosting(tx, agencyId, companyId, live));
     const down = await checkPosting(

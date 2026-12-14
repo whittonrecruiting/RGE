@@ -20,9 +20,10 @@ import { encryptToken } from "@/lib/google/crypto";
 import { updateMpc } from "@/lib/mpc/actions";
 import type { DiscoveredCompany } from "@/lib/research/discover";
 import { startPreviewRun } from "@/lib/research/preview-action";
-import { EXHAUSTED_AFTER, ensureDailyRun, finishRun, localDate, localTime, MAX_ATTEMPTS, RECHECK_MIN_MS, recheckPostings, runDiscovery } from "@/lib/research/run";
-import { CANDIDATE_MIN_MS, DISCOVERY_MIN_MS, runResearchTick } from "@/lib/research/tick";
+import { discoveryLimit, EXHAUSTED_AFTER, ensureDailyRun, finishRun, localDate, localTime, MAX_ATTEMPTS, RECHECK_MIN_MS, recheckPostings, runDiscovery } from "@/lib/research/run";
+import { boundedGenerate, CANDIDATE_MIN_MS, DISCOVERY_MIN_MS, runResearchTick } from "@/lib/research/tick";
 import { fakeGenerate } from "../helpers/fake-ai";
+import type { GenerateFn } from "@/lib/ai/models";
 import { asMember, membersOf, type MemberFixtures } from "../helpers/as-member";
 import { asOwner, createTestDb, seedAgencies, type SeededAgency, type TestDb } from "../helpers/test-db";
 
@@ -283,7 +284,7 @@ describe("ensureDailyRun", () => {
       return { gone: gone.id, kept: kept.id };
     });
     const fetchImpl = (async (input: RequestInfo | URL) =>
-      String(input) === liveUrl ? new Response("ok", { status: 200 }) : new Response("gone", { status: 404 })) as typeof fetch;
+      String(input) === liveUrl ? new Response("<h1>Associate</h1>", { status: 200 }) : new Response("gone", { status: 404 })) as typeof fetch;
     await ensureDailyRun(a.id, MON_0500, { fetchImpl });
     const rows = await owner((tx) => tx.select().from(prospects));
     const goneRow = rows.find((r) => r.id === gone)!;
@@ -297,6 +298,17 @@ describe("ensureDailyRun", () => {
 });
 
 describe("runDiscovery", () => {
+  test("asks for twice the target, at least 1 and at most 20 companies", async () => {
+    expect([0, 1, 3, 10, 11, 50].map(discoveryLimit)).toEqual([1, 2, 6, 20, 20, 20]);
+    await seedKey();
+    const mpcId = await seedMpc();
+    const runId = await seedRun();
+    const rm = await seedRunMpc(runId, mpcId, { status: "discovering", target: 4 });
+    const generate = fakeGenerate({ companies: [], shortfallNote: null });
+    await runDiscovery(a.id, rm, { generate, now: () => MON_0500 });
+    expect(generate.calls[0]!.prompt).toContain("Find up to 8 companies");
+  });
+
   test("inserts candidates, records usage and drops a company taken by a higher-priority MPC", async () => {
     await seedKey();
     const high = await seedMpc({ overlapPriority: 5 });
@@ -345,6 +357,68 @@ describe("runDiscovery", () => {
 });
 
 describe("runResearchTick", () => {
+  test("AI calls made in a tick are aborted at the tick deadline", async () => {
+    let seen: AbortSignal | undefined;
+    const inner = (async (args: Parameters<GenerateFn>[0]) => {
+      seen = args.abortSignal;
+      await new Promise((_resolve, reject) => args.abortSignal?.addEventListener("abort", () => reject(args.abortSignal!.reason)));
+      return null;
+    }) as GenerateFn;
+    const bounded = boundedGenerate(inner, Date.now() + 50);
+    await expect(bounded({ schema: {} as never, system: "s", prompt: "p" })).rejects.toThrow();
+    expect(seen?.aborted).toBe(true);
+  });
+
+  test("a second daily run that discovers the same firm makes zero Apollo matches", async () => {
+    await seedKey();
+    await seedInbox(a.recruiterId);
+    const mpcId = await seedMpc();
+    const domain = "repeat.example.com";
+    const matches: unknown[] = [];
+    const apollo: ApolloApi = {
+      async authHealth() {
+        return true;
+      },
+      async searchPeople() {
+        return [{ id: "p-repeat", firstName: "Pat", lastNameObfuscated: "Ex***", title: "Managing Partner" }];
+      },
+      async matchPerson(_key, by) {
+        matches.push(by);
+        return {
+          id: "p-repeat",
+          firstName: "Pat",
+          lastName: "Example",
+          title: "Managing Partner",
+          email: `pat@${domain}`,
+          emailStatus: "verified",
+          catchAll: false,
+          orgDomain: domain,
+          city: "Phoenix",
+          state: "Arizona",
+        };
+      },
+    };
+    const discoveryOut = { companies: [discovered(domain)], shortfallNote: null };
+    const pick = { personId: "p-repeat", rule: "most_senior", whyPerson: "Leads the Phoenix office." };
+    const generate = (async (args: Parameters<GenerateFn>[0]) => (args.tools && "web_search" in args.tools && args.model === "claude-sonnet-5-5" ? discoveryOut : pick)) as GenerateFn;
+
+    await runResearchTick(FAR(), { now: () => MON_1000, apollo, generate, minRemainingMs: NO_MIN });
+    expect(matches).toHaveLength(1);
+    const first = await owner((tx) => tx.select().from(prospects));
+    expect(first).toHaveLength(1);
+    expect(["clean", "flagged"]).toContain(first[0]!.bucket);
+
+    // Tuesday: discovery names the same firm. It is not researched again.
+    const TUE_1000 = new Date("2026-12-15T17:00:00Z");
+    await runResearchTick(FAR(), { now: () => TUE_1000, apollo, generate, minRemainingMs: NO_MIN });
+    expect(matches).toHaveLength(1);
+    const tueRun = (await runs()).find((r) => r.runDate === "2026-12-15")!;
+    const tueCands = (await candidateRows()).filter((c) => c.runId === tueRun.id);
+    expect(tueCands).toHaveLength(1);
+    expect(tueCands[0]).toMatchObject({ domain, status: "done", outcome: "already_prospected", mpcId });
+    expect(await owner((tx) => tx.select().from(prospects).where(eq(prospects.runId, tueRun.id)))).toHaveLength(0);
+  });
+
   test("two concurrent ticks never claim the same candidate", async () => {
     await seedKey();
     const mpcId = await seedMpc();
@@ -559,7 +633,7 @@ describe("runResearchTick", () => {
     const fetchImpl = (async (input: RequestInfo | URL) => {
       fetched.push(String(input));
       await new Promise((r) => setTimeout(r, 50));
-      return new Response("ok", { status: 200 });
+      return new Response("<h1>Associate</h1>", { status: 200 });
     }) as typeof fetch;
     // Time for one check only.
     expect(await recheckPostings(a.id, runId, MON_0500, { fetchImpl, deadline: Date.now() + RECHECK_MIN_MS + 30 })).toBe(1);

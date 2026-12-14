@@ -606,6 +606,8 @@ export const researchRuns = pgTable(
       .on(t.agencyId, t.runDate)
       .where(sql`${t.kind} = 'daily'`),
     index("research_runs_agency_date_idx").on(t.agencyId, t.runDate),
+    // Backstop: a preview never pays for a lookup, whatever the code does.
+    check("research_runs_preview_no_paid_lookups", sql`${t.kind} <> 'preview' OR NOT ${t.paidLookups}`),
   ],
 );
 
