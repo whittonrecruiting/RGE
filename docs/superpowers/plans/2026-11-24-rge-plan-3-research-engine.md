@@ -745,3 +745,28 @@ vercel.json                               + research cron
 - Any real daily run. That needs connected inboxes, which wait for cutover.
 - Drafting from prospects (Plan 4).
 - Warm-up and overflow in capacity (Plan 5).
+
+---
+
+## Deploy outcome (2026-12-14)
+
+Built task by task with a review after each, then a whole-branch review and one fix wave. 737 unit tests and 102 end-to-end tests pass; typecheck and lint are clean.
+
+Verified in production:
+- Migrations 0017, 0018 and 0019 applied to Neon (20 recorded). All nine new tables have row-level security enabled and forced with the `agency_isolation` policy. `rge_app` grants match Task 1 (`research_log` and `provider_usage` are insert and select only; `integration_connections` also allows delete). The check `research_runs_preview_no_paid_lookups` is in place.
+- Deployment of `ac57222` is live at app.whittonrecruiting.com. `/api/cron/research` returns 401 without the secret or with a wrong one, and 200 with it (`{"agencies":1,"steps":0}`, 1.4 s). `/api/cron/gmail-sync` still returns 401 without the secret.
+- The first daily run for Whitton Recruiting (2026-12-14) was created `done` with "No connected inbox, nothing researched". No research steps, no AI or Apollo spend.
+- No runtime errors in the hour after the deploy.
+
+Not verified:
+- Signed-in screens in a browser (Campaign > Research, the audit log, the MPC Research card, Settings > Integrations). They are covered by end-to-end tests on the dev pages only.
+- A real Apollo key, and real ATS, Apollo and AI responses. The response field names come from vendor docs (Greenhouse, Lever and Ashby checked; Workday from the known public endpoint); confirm them in the first week of real runs.
+- A real daily run. That needs connected inboxes, which wait for cutover.
+
+Changes from the plan text, made during review:
+- Postings: a careers page on the company's own site counts as live only when it returns 200 with no redirect and names the posting title as whole words. Greenhouse uses the single-job endpoint. A failed check keeps the stored live value.
+- Pipeline: a candidate reserves a slot atomically before the paid lookup, so parallel work cannot pay past the target. A company already prospected for the MPC, or a person whose work email is already stored, is never looked up again.
+- Tick: work is claimed only with enough time left to finish and be metered, agencies take turns, and posting re-checks are bounded by the deadline.
+- Apollo "out of credits" marks the key failing with "Apollo credits are used up".
+
+Follow-ups for Plan 4: drafting must not use `whyCompany` as a hiring claim and must check for hiring language in code; speculative rows may carry salary or reporting lines from an unconfirmed posting, which must never reach a pitch.
