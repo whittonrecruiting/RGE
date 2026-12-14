@@ -336,6 +336,29 @@ describe("runDiscovery", () => {
     expect(again).toMatchObject({ status: "done", outcome: "taken_by_higher_priority" });
   });
 
+  test("a company already prospected for one MPC does not count as held by it: another MPC still queues it", async () => {
+    await seedKey();
+    const high = await seedMpc({ overlapPriority: 5 });
+    const low = await seedMpc({ overlapPriority: 1 });
+    const domain = "shared.example.com";
+    // An earlier daily run left an open Clean prospect for the higher-priority MPC.
+    await owner(async (tx) => {
+      const [c] = await tx.insert(companies).values({ agencyId: a.id, name: "Shared Firm" }).returning();
+      await tx.insert(companyDomains).values({ agencyId: a.id, companyId: c.id, domain });
+      const [old] = await tx.insert(researchRuns).values({ agencyId: a.id, kind: "daily", runDate: "2026-12-10" }).returning();
+      await tx.insert(prospects).values({ agencyId: a.id, runId: old.id, mpcId: high, companyId: c.id, kind: "speculative", bucket: "clean", whyCompany: "x" });
+    });
+    const runId = await seedRun();
+    const highRm = await seedRunMpc(runId, high, { status: "discovering" });
+    const lowRm = await seedRunMpc(runId, low, { status: "discovering" });
+    const now = () => MON_0500;
+    await runDiscovery(a.id, highRm, { generate: fakeGenerate({ companies: [discovered(domain)], shortfallNote: null }), now });
+    await runDiscovery(a.id, lowRm, { generate: fakeGenerate({ companies: [discovered(domain)], shortfallNote: null }), now });
+    const cands = (await candidateRows()).filter((c) => c.runId === runId && c.domain === domain);
+    expect(cands.find((c) => c.mpcId === high)).toMatchObject({ status: "done", outcome: "already_prospected" });
+    expect(cands.find((c) => c.mpcId === low)).toMatchObject({ status: "queued", outcome: null });
+  });
+
   test("a run MPC closed while discovery ran stays closed and takes no candidates", async () => {
     await seedKey();
     const mpcId = await seedMpc();

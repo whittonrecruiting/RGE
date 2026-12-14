@@ -347,6 +347,20 @@ describe("upsertPosting", () => {
     expect(noTitle.checkFailed).toBeUndefined();
   });
 
+  test("a company-site title matches whole words only, and a title that normalizes to nothing is unconfirmed", async () => {
+    const url = "https://www.examplefirm.example.com/careers/counsel";
+    const page = (body: string) => fakeFetch({ [url]: () => new Response(body, { status: 200 }) });
+    const check = (title: string, body: string) => checkPosting({ url, title, companyDomain: "examplefirm.example.com" }, { fetchImpl: page(body), now: NOW });
+    const partial = await check("Counsel", "<p>Our counseling services</p>");
+    expect(partial).toMatchObject({ live: false, confirmed: false });
+    expect(partial.checkFailed).toBeUndefined();
+    expect(await check("Counsel", "<h1>Counsel</h1><p>Our counseling services</p>")).toMatchObject({ live: true, confirmed: true });
+    expect(await check("Counsel (Litigation)", "<h1>Senior Counsel (Litigation), Phoenix</h1>")).toMatchObject({ live: true, confirmed: true });
+    const empty = await check("<b> </b>", "<b> </b><h1>Counsel</h1>");
+    expect(empty).toMatchObject({ live: false, confirmed: false });
+    expect(empty.checkFailed).toBeUndefined();
+  });
+
   test("a company-site page is read only up to PAGE_MAX_BYTES when looking for the title", async () => {
     const url = "https://www.examplefirm.example.com/careers/associate";
     const late = () => new Response(`<html>${"x".repeat(PAGE_MAX_BYTES)}<h1>Associate</h1></html>`, { status: 200 });

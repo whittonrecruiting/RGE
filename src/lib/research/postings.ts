@@ -38,6 +38,16 @@ function normalizeText(text: string): string {
     .toLowerCase();
 }
 
+/**
+ * True when the title appears in the text as whole words: "counsel" does not match "counseling".
+ * An empty title matches nothing. Both are already normalized.
+ */
+function namesTitle(text: string, title: string): boolean {
+  if (!title) return false;
+  const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u").test(text);
+}
+
 async function discard(res: Response): Promise<void> {
   try {
     await res.body?.cancel();
@@ -146,7 +156,7 @@ export async function checkPosting(
       let ok = false;
       if (res.status === 200 && title?.trim()) {
         const body = await readCapped(res, PAGE_MAX_BYTES);
-        ok = normalizeText(body).includes(normalizeText(title));
+        ok = namesTitle(normalizeText(body), normalizeText(title));
       } else {
         await discard(res);
       }

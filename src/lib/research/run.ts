@@ -420,7 +420,8 @@ async function queueCandidates(
         }
         continue;
       }
-      const holders = others.filter((o) => o.domain === domain && o.outcome !== TAKEN_OUTCOME);
+      // A row dropped before research (taken, or already prospected for its own MPC) holds nothing.
+      const holders = others.filter((o) => o.domain === domain && !PRE_RESEARCH_DROPS.includes(o.outcome ?? ""));
       let taken = false;
       if (holders.length > 0) {
         const winners = assignOverlaps([...holders.map((h) => ({ mpcId: h.mpcId, domain })), { mpcId: runMpc.mpcId, domain }], alloc);
