@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { aiUsage } from "@/db/schema";
+import { withAgency } from "@/db/with-agency";
+import { costUsd, defaultGenerate, MODELS, PRICES } from "@/lib/ai/models";
+import { recordAiUsage, recordSystemAiUsage, recruiterMonthCostUsd, startOfLocalMonth } from "@/lib/ai/usage";
+import { z } from "zod";
+import { asOwner, createTestDb, type TestDb } from "../helpers/test-db";
+import { seedMembers, type MemberFixtures } from "../helpers/as-member";
+
+const provider = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock("@ai-sdk/anthropic", () => ({
+  anthropic: (id: string) => {
+    provider.ids.push(id);
+    throw new Error("stubbed provider");
+  },
+}));
+
+let db: TestDb;
+let close: (() => Promise<void>) | undefined;
+let f: MemberFixtures;
+
+beforeEach(async () => {
+  const t = await createTestDb();
+  db = t.db;
+  close = t.close;
+  f = await seedMembers(db);
+  provider.ids.length = 0;
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await close?.();
+  close = undefined;
+});
+
+describe("costUsd", () => {
+  test("prices input, output and web searches", () => {
+    const prices = { ...PRICES, "claude-sonnet-5-5": { inputPerMTok: 3, outputPerMTok: 15 } };
+    const usage = { inputTokens: 1_000_000, outputTokens: 100_000, webSearches: 5 };
+    expect(costUsd("claude-sonnet-5-5", usage, prices)).toBeCloseTo(4.55, 10);
+  });
+});
+
+describe("defaultGenerate", () => {
+  test("uses the model it is given", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+    await expect(defaultGenerate({ schema: z.object({}), system: "s", prompt: "p", model: MODELS.bulk })).rejects.toThrow();
+    await expect(defaultGenerate({ schema: z.object({}), system: "s", prompt: "p" })).rejects.toThrow();
+    expect(provider.ids).toEqual(["claude-haiku-5-5", MODELS.extract]);
+  });
+});
+
+describe("startOfLocalMonth", () => {
+  test("is local midnight on the first, as a UTC instant", () => {
+    expect(startOfLocalMonth(new Date("2026-12-14T12:00:00Z"), "America/Phoenix").toISOString()).toBe("2026-12-01T07:00:00.000Z");
+    // New York in daylight time on 15 Oct, the 1st was also EDT (UTC-4).
+    expect(startOfLocalMonth(new Date("2026-10-15T12:00:00Z"), "America/New_York").toISOString()).toBe("2026-10-01T04:00:00.000Z");
+    // 15 Nov is EST (UTC-5) while the 1st (before the 1 Nov change) was EDT.
+    expect(startOfLocalMonth(new Date("2026-11-15T12:00:00Z"), "America/New_York").toISOString()).toBe("2026-11-01T04:00:00.000Z");
+    // Just after midnight UTC on 1 Jan is still December in Phoenix.
+    expect(startOfLocalMonth(new Date("2027-01-01T03:00:00Z"), "America/Phoenix").toISOString()).toBe("2026-12-01T07:00:00.000Z");
+  });
+});
+
+describe("recruiterMonthCostUsd", () => {
+  test("counts only this user's rows in the local month", async () => {
+    const now = new Date("2026-12-14T20:00:00Z");
+    const row = (userId: string, createdAt: string) => ({
+      agencyId: f.agency.id,
+      userId,
+      purpose: "extraction" as const,
+      model: "claude-sonnet-5-5",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      webSearches: 0,
+      createdAt: new Date(createdAt),
+    });
+    await asOwner(db, (tx) =>
+      tx.insert(aiUsage).values([
+        // 23:30 on 30 Nov in Phoenix (UTC-7) is 06:30 UTC on 1 Dec, which is in the previous local month.
+        row(f.recA.userId, "2026-12-01T06:30:00Z"),
+        // 00:30 on 1 Dec in Phoenix.
+        row(f.recA.userId, "2026-12-01T07:30:00Z"),
+        row(f.recB.userId, "2026-12-05T00:00:00Z"),
+      ]),
+    );
+    const cost = await withAgency(f.agency.id, (tx) => recruiterMonthCostUsd(tx, f.recA.userId, now, "America/Phoenix"));
+    expect(cost).toBeCloseTo(2, 10);
+  });
+});
+
+describe("recording the model", () => {
+  test("recordSystemAiUsage records the model and the billed user", async () => {
+    await withAgency(f.agency.id, (tx) =>
+      recordSystemAiUsage(tx, {
+        agencyId: f.agency.id,
+        userId: f.recA.userId,
+        purpose: "research_contact",
+        model: MODELS.bulk,
+        usage: { inputTokens: 10, outputTokens: 5, webSearches: 1 },
+      }),
+    );
+    const rows = await asOwner(db, (tx) => tx.select().from(aiUsage));
+    expect(rows).toEqual([
+      expect.objectContaining({ userId: f.recA.userId, purpose: "research_contact", model: "claude-haiku-5-5", inputTokens: 10, outputTokens: 5, webSearches: 1 }),
+    ]);
+  });
+
+  test("recordAiUsage defaults to the extract model and records one it is given", async () => {
+    await recordAiUsage(f.recA, "extraction");
+    await recordAiUsage(f.recA, "research_discovery", undefined, MODELS.bulk);
+    const rows = await asOwner(db, (tx) => tx.select().from(aiUsage));
+    expect(rows.map((r) => r.model).sort()).toEqual(["claude-haiku-5-5", MODELS.extract].sort());
+  });
+});
