@@ -15,6 +15,19 @@ export type ApolloView = {
 const HELP =
   "RGE uses your Apollo key for people search (free) and work email lookups (uses your Apollo credits). It never looks up phones or personal emails.";
 
+/** Top of Settings for Owners and Admins while the Apollo key is failing. */
+export function ApolloFailingBanner({ apollo }: { apollo: ApolloView }) {
+  if (!apollo.connected || apollo.status !== "failing") return null;
+  return (
+    <p className="rounded-xl border border-deny bg-card p-4 text-sm text-text [overflow-wrap:anywhere]">
+      The Apollo key is failing. Research is using free checks only and no work emails are being looked up.{" "}
+      <a href="#integrations" className="text-gold underline underline-offset-2">
+        Fix it in Integrations
+      </a>
+    </p>
+  );
+}
+
 /** Apollo connection for Owners and Admins. The saved key is never shown; only its last four characters. */
 export function IntegrationsSection({ apollo }: { apollo: ApolloView }) {
   const [key, setKey] = useState("");

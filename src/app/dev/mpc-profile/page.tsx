@@ -6,13 +6,16 @@ import { FactList, type FactItem } from "@/components/mpc/FactList";
 import { CredentialsEditor, RestrictionsEditor } from "@/components/mpc/RestrictionsEditor";
 import { SamplePitch } from "@/components/mpc/SamplePitch";
 import { Section } from "@/components/mpc/section";
+import { MpcResearchCard } from "@/components/research/mpc-research-card";
 import { DEFAULT_SETTINGS } from "@/lib/settings-defaults";
+import { devMpcResearch } from "../research/fixtures";
 
 // Renders the Facts, Restrictions, Credentials and Consent sections with made-up data and no auth,
 // for layout checks. Not available in production. ?view=readonly shows the teammate view;
 // ?consent=none shows the no-consent warning. ?pitch= sets the Sample pitch card state: preview
 // (default: a rendered pitch with a warning), saved (saved bullets plus a preview), draft, or empty
-// (needs facts, nothing previewed yet).
+// (needs facts, nothing previewed yet). ?research= sets the Research card: normal (default),
+// exhausted, preview (a preview still running) or none (no run yet).
 const LONG_URL = "https://www.example.com/news/2026/11/a-very-long-article-path-with-many-segments/and-more-segments-to-force-wrapping-behaviour-1234567890";
 const NINETY = "Do not mention the sealed settlement or any detail of the matter outside of public records ok";
 
@@ -55,11 +58,11 @@ const SAVED = [
   { position: 3, factId: "f2", text: "Drafted dispositive motions for national carriers" },
 ];
 
-type Props = { searchParams: Promise<{ view?: string; consent?: string; pitch?: string }> };
+type Props = { searchParams: Promise<{ view?: string; consent?: string; pitch?: string; research?: string }> };
 
 export default async function Page({ searchParams }: Props) {
   if (process.env.NODE_ENV === "production") notFound();
-  const { view, consent, pitch = "preview" } = await searchParams;
+  const { view, consent, pitch = "preview", research } = await searchParams;
   const canEdit = view !== "readonly";
   const latest =
     consent === "none"
@@ -83,6 +86,9 @@ export default async function Page({ searchParams }: Props) {
             saved={pitch === "saved" ? SAVED : []}
             initialPitch={pitch === "preview" || pitch === "saved" ? SAMPLE : null}
           />
+        </Section>
+        <Section title="Research">
+          <MpcResearchCard mpcId="00000000-0000-4000-8000-0000000000a1" view={{ ...devMpcResearch(research), canPreview: canEdit }} />
         </Section>
         <Section title="Restrictions">
           <RestrictionsEditor

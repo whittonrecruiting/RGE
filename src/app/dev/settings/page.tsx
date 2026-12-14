@@ -6,7 +6,7 @@ import { InboxesSection, inboxNotice } from "@/components/settings/inboxes-secti
 import type { InboxView } from "@/lib/inboxes/queries";
 import { DncSection } from "@/components/settings/dnc-section";
 import { ImportSection } from "@/components/settings/import-section";
-import { IntegrationsSection } from "@/components/settings/integrations-section";
+import { ApolloFailingBanner, IntegrationsSection } from "@/components/settings/integrations-section";
 import type { DncEntry } from "@/lib/dnc/queries";
 import { TeamSection, type TeamPerson } from "@/components/settings/team-section";
 import { DEFAULT_SETTINGS, type Settings } from "@/lib/settings-defaults";
@@ -152,6 +152,7 @@ export default async function DevSettingsPage({ searchParams }: Props) {
     <AppShell>
       <div className="flex min-w-0 flex-col gap-6">
         <PageTitle>Settings</PageTitle>
+        {!readonly && <ApolloFailingBanner apollo={apolloView} />}
         <InboxesSection
           inboxes={inboxes}
           canConnect

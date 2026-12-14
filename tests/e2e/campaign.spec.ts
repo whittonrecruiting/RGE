@@ -2,10 +2,11 @@ import { test, expect } from "@playwright/test";
 import { FITS, overflowReport } from "./fit";
 
 // Runs against /dev/campaign, which renders the Campaign page with no auth (404 in production).
-const SECTIONS = ["Performance", "Activity", "Opt-outs and bounces", "Errors"];
+const SECTIONS = ["Performance", "Research", "Activity", "Opt-outs and bounces", "Errors"];
 const EMPTY_COPY = [
   "Research and sending start once inboxes are connected.",
   "Pitch, follow-up and reply numbers appear here once outreach starts.",
+  "Research runs at 5:00 AM on send days once inboxes are connected.",
   "Every pitch and follow-up RGE sends will be listed here with its status.",
   "People who opt out or bounce are listed here and never emailed again.",
   "Anything that fails to send or research will show here with the reason.",
@@ -36,9 +37,10 @@ for (const vp of [
   });
 }
 
-test("health strip summarizes the inboxes", async ({ page }) => {
+test("health strip summarizes research and the inboxes", async ({ page }) => {
   await page.goto("/dev/campaign");
   const strip = page.getByRole("region", { name: "Campaign health" });
+  await expect(strip.getByText(/^Research ran (5:02 AM|Dec 14, 2026, 5:02 AM) · 11 prospects/)).toBeVisible();
   await expect(strip.getByText("2 inboxes connected")).toBeVisible();
   await expect(strip.getByText("1 need reconnecting")).toBeVisible();
   await expect(strip.getByText("Importing mail history")).toBeVisible();
@@ -64,3 +66,27 @@ test("search filters the opt-out list", async ({ page }) => {
   await page.getByRole("link", { name: "Clear" }).click();
   await expect(page.getByText("41 addresses")).toBeVisible();
 });
+
+test("empty campaign says nothing about research in the health strip", async ({ page }) => {
+  await page.goto("/dev/campaign?view=empty");
+  await expect(page.getByRole("region", { name: "Campaign health" }).getByText(/Research ran|Research stopped/)).toHaveCount(0);
+});
+
+for (const vp of [
+  { w: 390, h: 844, name: "phone" },
+  { w: 1440, h: 900, name: "desktop" },
+]) {
+  test(`research and errors sections fit on ${vp.name}`, async ({ page }) => {
+    await page.setViewportSize({ width: vp.w, height: vp.h });
+    await page.goto("/dev/campaign");
+    const research = page.locator("section", { has: page.getByRole("heading", { name: "Research", exact: true }) });
+    await expect(research.getByText("11 of 20")).toBeVisible();
+    await expect(research.getByText("Apollo lookups today")).toBeVisible();
+    await expect(research.getByRole("link", { name: "View research" })).toHaveAttribute("href", "/campaign/research");
+    const errors = page.locator("section", { has: page.getByRole("heading", { name: "Errors", exact: true }) });
+    await expect(errors.getByText("Research stopped before this company was finished")).toBeVisible();
+    await expect(errors.getByText("RGE will not retry this one.")).toBeVisible();
+    expect(await overflowReport(page)).toEqual(FITS);
+    expect(await page.locator("body").innerText()).not.toContain("\u2014");
+  });
+}

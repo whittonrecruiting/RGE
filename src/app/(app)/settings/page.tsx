@@ -4,7 +4,7 @@ import { SettingsForm } from "@/components/settings/settings-form";
 import { InboxesSection, inboxNotice } from "@/components/settings/inboxes-section";
 import { DncSection } from "@/components/settings/dnc-section";
 import { ImportSection } from "@/components/settings/import-section";
-import { IntegrationsSection } from "@/components/settings/integrations-section";
+import { ApolloFailingBanner, IntegrationsSection } from "@/components/settings/integrations-section";
 import { TeamSection } from "@/components/settings/team-section";
 import { requireMember } from "@/lib/auth";
 import { can } from "@/lib/permissions";
@@ -35,6 +35,7 @@ export default async function SettingsPage({ searchParams }: Props) {
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <PageTitle>Settings</PageTitle>
+      {can(member, "integration.manage") && <ApolloFailingBanner apollo={apollo} />}
       <InboxesSection
         inboxes={inboxes}
         canConnect={can(member, "inbox.connect")}

@@ -9,6 +9,7 @@ import { FactList } from "@/components/mpc/FactList";
 import { FindMore } from "@/components/mpc/FindMore";
 import { SamplePitch } from "@/components/mpc/SamplePitch";
 import { CredentialsEditor, RestrictionsEditor } from "@/components/mpc/RestrictionsEditor";
+import { MpcResearchCard } from "@/components/research/mpc-research-card";
 import { ProfileForm } from "@/components/mpc/profile-form";
 import { ProfileReadOnly } from "@/components/mpc/profile-readonly";
 import { ReassignControl } from "@/components/mpc/reassign-control";
@@ -23,6 +24,7 @@ import { listConsents, listCredentials, listRestrictions } from "@/lib/mpc/fact-
 import { getMpc, getPitchReadiness, listActiveMembers, listSavedBullets } from "@/lib/mpc/queries";
 import { strongFactsMessage } from "@/lib/mpc/pitch-guard";
 import { mpcTitle } from "@/lib/mpc/schema";
+import { mpcResearch } from "@/lib/research/queries";
 
 export const metadata: Metadata = { title: "MPC" };
 
@@ -38,7 +40,7 @@ export default async function MpcPage({ params, searchParams }: Props) {
   const canEdit = can(member, "mpc.edit", { ownerUserId: mpc.ownerUserId });
   const canReassign = can(member, "team.manage");
   const members = canReassign ? await listActiveMembers(member) : [];
-  const [documents, facts, restrictions, credentials, consents, readiness, savedBullets] = await Promise.all([
+  const [documents, facts, restrictions, credentials, consents, readiness, savedBullets, research] = await Promise.all([
     listDocuments(member, mpc.id),
     listFacts(member, mpc.id),
     listRestrictions(member, mpc.id),
@@ -46,6 +48,7 @@ export default async function MpcPage({ params, searchParams }: Props) {
     listConsents(member, mpc.id),
     getPitchReadiness(member, mpc.id),
     listSavedBullets(member, mpc.id),
+    mpc.status === "draft" ? Promise.resolve(null) : mpcResearch(member, mpc.id),
   ]);
   const isDraft = mpc.status === "draft";
   const factItems = facts.map((f) => ({
@@ -106,31 +109,33 @@ export default async function MpcPage({ params, searchParams }: Props) {
         </p>
       )}
 
-      <Section title="Profile">
-        {canEdit ? (
-          <ProfileForm
-            key={mpc.updatedAt.toISOString()}
-            mpcId={mpc.id}
-            draft={isDraft}
-            initial={{
-              headlineRole: mpc.headlineRole,
-              location: mpc.location,
-              yearsExperience: mpc.yearsExperience,
-              seniority: mpc.seniority,
-              specialtyTags: mpc.specialtyTags,
-              workMode: mpc.workMode,
-              employerType: mpc.employerType,
-              targetCities: mpc.targetCities,
-              payFloor: mpc.payFloor,
-              payFloorStrict: mpc.payFloorStrict,
-              payTarget: mpc.payTarget,
-              overlapPriority: mpc.overlapPriority,
-            }}
-          />
-        ) : (
-          <ProfileReadOnly mpc={mpc} />
-        )}
-      </Section>
+      <div id="profile" className="min-w-0 scroll-mt-20 md:scroll-mt-6">
+        <Section title="Profile">
+          {canEdit ? (
+            <ProfileForm
+              key={mpc.updatedAt.toISOString()}
+              mpcId={mpc.id}
+              draft={isDraft}
+              initial={{
+                headlineRole: mpc.headlineRole,
+                location: mpc.location,
+                yearsExperience: mpc.yearsExperience,
+                seniority: mpc.seniority,
+                specialtyTags: mpc.specialtyTags,
+                workMode: mpc.workMode,
+                employerType: mpc.employerType,
+                targetCities: mpc.targetCities,
+                payFloor: mpc.payFloor,
+                payFloorStrict: mpc.payFloorStrict,
+                payTarget: mpc.payTarget,
+                overlapPriority: mpc.overlapPriority,
+              }}
+            />
+          ) : (
+            <ProfileReadOnly mpc={mpc} />
+          )}
+        </Section>
+      </div>
 
       {canEdit && (
         <Section title="Status">
@@ -167,6 +172,11 @@ export default async function MpcPage({ params, searchParams }: Props) {
           saved={savedBullets}
         />
       </Section>
+      {research && (
+        <Section title="Research">
+          <MpcResearchCard mpcId={mpc.id} view={research} />
+        </Section>
+      )}
       <Section title="Restrictions">
         <RestrictionsEditor
           key={restrictions.map((r) => r.id).join(",")}

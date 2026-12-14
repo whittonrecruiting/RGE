@@ -1,5 +1,7 @@
 import Link from "next/link";
 import type { InboxView } from "@/lib/inboxes/queries";
+import type { RunView } from "@/lib/research/queries";
+import { researchHealthText } from "@/components/research/run-summary";
 
 const EMPTY = "Research and sending start once inboxes are connected.";
 
@@ -11,15 +13,28 @@ function Pill({ tone, children }: { tone: string; children: React.ReactNode }) {
   );
 }
 
-/** Top of the Campaign tab: how many inboxes are live, which need attention, and whether mail history is still importing. */
-export function HealthStrip({ inboxes }: { inboxes: InboxView[] }) {
+/**
+ * Top of the Campaign tab: the latest research run ("Research ran 5:02 AM · 41 prospects", or why it
+ * stopped), how many inboxes are live, which need attention, and whether mail history is still importing.
+ */
+export function HealthStrip({ inboxes, research = null, timeZone }: { inboxes: InboxView[]; research?: RunView | null; timeZone: string }) {
+  const researchText = researchHealthText(research, timeZone);
+  const stopped = research?.status === "stopped" || research?.status === "failed";
   const connected = inboxes.filter((i) => i.status === "connected");
   const needReconnect = inboxes.filter((i) => i.status === "needs_reconnect").length;
   const importing = connected.some((i) => i.backfillDoneAt === null);
   const anyInbox = connected.length > 0 || needReconnect > 0;
 
   return (
-    <section aria-label="Campaign health" className="min-w-0 rounded border border-line bg-card p-4 md:p-6">
+    <section aria-label="Campaign health" className="flex min-w-0 flex-col gap-3 rounded border border-line bg-card p-4 md:p-6">
+      {researchText && (
+        <p className={`text-sm [overflow-wrap:anywhere] ${stopped ? "text-flag" : "text-text"}`}>
+          {researchText}{" "}
+          <Link href="/campaign/research" className="text-gold underline underline-offset-2">
+            View research
+          </Link>
+        </p>
+      )}
       {anyInbox ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Pill tone="border-ok text-ok">{plural(connected.length, "inbox connected", "inboxes connected")}</Pill>

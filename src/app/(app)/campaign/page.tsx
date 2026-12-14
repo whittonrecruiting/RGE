@@ -4,6 +4,7 @@ import { PageTitle } from "@/components/shell/page-title";
 import { requireMember } from "@/lib/auth";
 import { listInboxes } from "@/lib/inboxes/queries";
 import { can } from "@/lib/permissions";
+import { campaignResearch, recentFailures } from "@/lib/research/queries";
 import { getSettings } from "@/lib/settings/get";
 import { listSuppressions } from "@/lib/suppressions/queries";
 
@@ -15,10 +16,12 @@ export default async function CampaignPage({ searchParams }: Props) {
   const sp = await searchParams;
   const q = (typeof sp.q === "string" ? sp.q : "").trim().slice(0, 200);
   const member = await requireMember();
-  const [settings, inboxes, optOuts] = await Promise.all([
+  const [settings, inboxes, optOuts, research, failures] = await Promise.all([
     getSettings(member.agencyId),
     listInboxes(member),
     listSuppressions(member, q),
+    campaignResearch(member),
+    recentFailures(member),
   ]);
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -29,6 +32,8 @@ export default async function CampaignPage({ searchParams }: Props) {
         canAddOptOut={can(member, "suppression.add")}
         optOutQuery={q}
         timeZone={settings.timeZone}
+        research={research}
+        failures={failures}
       />
     </div>
   );
