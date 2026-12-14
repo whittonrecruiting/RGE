@@ -1,0 +1,10 @@
+{
+  "found": true,
+  "name": "Dana Example",
+  "title": "Managing Partner",
+  "email": "dana@examplelaw.example.com",
+  "url": "https://examplelaw.example.com/team",
+  "quote": "Dana Example, Managing Partner, dana@examplelaw.example.com",
+  "rule": "most_senior",
+  "whyPerson": "Leads the firm and hires partners."
+}
