@@ -27,7 +27,7 @@ import { ApolloError, type ApolloApi, type ApolloMatch, type ApolloPerson } from
 import { encryptToken } from "@/lib/google/crypto";
 import type { DiscoveredCompany } from "@/lib/research/discover";
 import { logStep } from "@/lib/research/log";
-import { processCandidate, type PipelineDeps } from "@/lib/research/pipeline";
+import { processCandidate, releaseReservation, type PipelineDeps } from "@/lib/research/pipeline";
 import { fakeGenerate } from "../helpers/fake-ai";
 import { asOwner, createTestDb, seedAgencies, type SeededAgency, type TestDb } from "../helpers/test-db";
 
@@ -756,5 +756,53 @@ describe("processCandidate", () => {
       expect(await tx.select().from(prospects)).toHaveLength(0);
     });
     expect(calls(apollo)).toBe(0);
+  });
+
+  async function holdSlot(ctx: Ctx, candidateId: string) {
+    await owner(async (tx) => {
+      await tx.update(researchCandidates).set({ state: { reserved: true } }).where(eq(researchCandidates.id, candidateId));
+      await tx.update(researchRunMpcs).set({ found: 1 }).where(eq(researchRunMpcs.id, ctx.runMpcId));
+    });
+  }
+  const statusOf = async (id: string) => (await prospectFor(id)).candidate.status;
+  const foundOf = async (ctx: Ctx) => (await owner((tx) => tx.select().from(researchRunMpcs).where(eq(researchRunMpcs.id, ctx.runMpcId))))[0].found;
+
+  test("a freed slot requeues the candidates parked against it", async () => {
+    const ctx = await setup({ runMpc: { target: 1 } });
+    const apollo = fakeApollo({ match: match({ email: "pat@second.example.net", orgDomain: "second.example.net" }) });
+    // The first candidate holds the only slot and will end in Needs research (no established fit).
+    const first = await addCandidate(ctx, discovered({ scores: { specialty: 0, seniority: 1, location: 2, hiringSignal: 0 } }));
+    const second = await addCandidate(ctx, discovered({ name: "Second Example", domain: "second.example.net" }));
+    await holdSlot(ctx, first);
+
+    expect(await processCandidate(a.id, second, deps(apollo))).toBe("parked");
+    expect(await processCandidate(a.id, first, deps(apollo))).toBe("done");
+    expect((await prospectFor(first)).prospect.codes).toContain("fit_unestablished");
+    expect(await statusOf(second)).toBe("queued");
+    expect(await foundOf(ctx)).toBe(0);
+
+    expect(await processCandidate(a.id, second, deps(apollo))).toBe("done");
+    expect((await prospectFor(second)).prospect.codes).toEqual([]);
+    expect((await prospectFor(second)).prospect.bucket).toBe("clean");
+    expect(await foundOf(ctx)).toBe(1);
+    expect(apollo.matches).toHaveLength(1);
+  });
+
+  test("releaseReservation returns the slot and requeues parked candidates", async () => {
+    const ctx = await setup({ runMpc: { target: 1 } });
+    const holder = await addCandidate(ctx, discovered());
+    const waiting = await addCandidate(ctx, discovered({ name: "Second Example", domain: "second.example.net" }));
+    await holdSlot(ctx, holder);
+    expect(await processCandidate(a.id, waiting, deps(fakeApollo()))).toBe("parked");
+
+    await releaseReservation(a.id, holder);
+    expect(await foundOf(ctx)).toBe(0);
+    expect(await statusOf(waiting)).toBe("queued");
+    const [candidate] = await owner((tx) => tx.select().from(researchCandidates).where(eq(researchCandidates.id, holder)));
+    expect((candidate.state as { reserved?: boolean }).reserved).toBe(false);
+
+    // Releasing twice is a no-op.
+    await releaseReservation(a.id, holder);
+    expect(await foundOf(ctx)).toBe(0);
   });
 });

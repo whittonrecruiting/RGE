@@ -638,16 +638,18 @@ async function finishCandidate(
       )[0]!.id;
     const sendable = bucket === "clean" || bucket === "flagged";
 
-    // A sendable prospect keeps its reserved slot (or takes one if it had none, such as a preview);
-    // any other outcome gives a reserved slot back.
-    const delta = sendable && !st.reserved && inserted.length > 0 ? 1 : !sendable && st.reserved ? -1 : 0;
-    if (delta !== 0) {
+    // A newly inserted sendable prospect keeps its reserved slot (or takes one if it had none, such as
+    // a preview). Any other outcome gives a reserved slot back, which requeues the candidates parked on it.
+    const keep = sendable && inserted.length > 0;
+    if (keep && !st.reserved) {
       await tx
         .update(researchRunMpcs)
-        .set({ found: sql`greatest(${researchRunMpcs.found} + ${delta}, 0)`, updatedAt: new Date() })
+        .set({ found: sql`${researchRunMpcs.found} + 1`, updatedAt: new Date() })
         .where(eq(researchRunMpcs.id, ctx.runMpc.id));
+    } else if (!keep && st.reserved) {
+      await giveSlotBack(tx, ctx.runMpc.id);
     }
-    const finalState: State = { ...st, reserved: sendable && (st.reserved || inserted.length > 0) };
+    const finalState: State = { ...st, reserved: keep };
 
     const reject = drops.find((c) => UNIVERSE_REJECT_CODES.includes(c));
     for (const segment of segments) {
@@ -695,6 +697,21 @@ async function finishCandidate(
 }
 
 /**
+ * Frees one target slot of a run MPC and returns its parked candidates to the queue. The reservation
+ * gate at step 5 keeps them from overshooting the target when they run again.
+ */
+async function giveSlotBack(tx: Tx, runMpcId: string): Promise<void> {
+  await tx
+    .update(researchRunMpcs)
+    .set({ found: sql`greatest(${researchRunMpcs.found} - 1, 0)`, updatedAt: new Date() })
+    .where(eq(researchRunMpcs.id, runMpcId));
+  await tx
+    .update(researchCandidates)
+    .set({ status: "queued", outcome: null, updatedAt: new Date() })
+    .where(and(eq(researchCandidates.runMpcId, runMpcId), eq(researchCandidates.status, "parked")));
+}
+
+/**
  * Gives back the target slot a candidate reserved. The tick calls this when it gives up on a
  * candidate (for example after its last failed attempt), so a dead candidate never holds a slot.
  */
@@ -707,10 +724,7 @@ export async function releaseReservation(agencyId: string, candidateId: string):
       .for("update");
     const state = (c?.state as State | null) ?? {};
     if (!c || !state.reserved || c.status === "done") return;
-    await tx
-      .update(researchRunMpcs)
-      .set({ found: sql`greatest(${researchRunMpcs.found} - 1, 0)`, updatedAt: new Date() })
-      .where(eq(researchRunMpcs.id, c.runMpcId));
+    await giveSlotBack(tx, c.runMpcId);
     await tx
       .update(researchCandidates)
       .set({ state: { ...state, reserved: false }, updatedAt: new Date() })
