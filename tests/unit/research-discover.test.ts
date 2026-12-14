@@ -55,19 +55,24 @@ describe("cleanDiscovered", () => {
         row({ name: "Dupe", domain: "ExampleLaw.Example.com" }),
         row({ name: "Empty", domain: "empty.example.org", whyCompany: "  " }),
         row({ name: "Dash", domain: "dash.example.org", whyCompany: "Fits — strongly" }),
-        row({ name: "Http", domain: "http.example.org", kind: "advertised", postingUrl: "http://http.example.org/job" }),
-        row({ name: "Https", domain: "https.example.org", kind: "advertised", postingUrl: "https://https.example.org/job" }),
+        row({ name: "Http", domain: "http.example.org", kind: "advertised", postingUrl: "http://http.example.org/job", scores: { specialty: 1, seniority: 1, location: 1, hiringSignal: 2 } }),
+        row({ name: "Https", domain: "https.example.org", kind: "advertised", postingUrl: "https://https.example.org/job", scores: { specialty: 1, seniority: 1, location: 1, hiringSignal: 2 } }),
+        row({ name: "Spec", domain: "spec.example.org", kind: "speculative", scores: { specialty: 1, seniority: 1, location: 1, hiringSignal: 2 } }),
+        row({ name: "NoSource", domain: "nosource.example.org", sourceUrl: "" }),
         "junk",
         null,
       ],
       20,
     );
-    expect(out.map((c) => c.name)).toEqual(["Example Law", "Dash", "Http", "Https"]);
+    expect(out.map((c) => c.name)).toEqual(["Example Law", "Dash", "Http", "Https", "Spec"]);
     expect(out[0].scores).toEqual({ specialty: 3, seniority: 2, location: 2, hiringSignal: 0 });
     expect(out[1].whyCompany).toBe("Fits, strongly");
     expect(out[2].kind).toBe("speculative");
     expect(out[2].postingUrl).toBeNull();
+    expect(out[2].scores.hiringSignal).toBe(0);
     expect(out[3].kind).toBe("advertised");
+    expect(out[3].scores.hiringSignal).toBe(2);
+    expect(out[4].scores.hiringSignal).toBe(0);
   });
 
   test("caps text, titles and rows, and tolerates non-arrays", () => {
@@ -101,9 +106,8 @@ describe("discoverCompanies", () => {
   test("discovery uses the discovery model and the web search tool with maxUses 8", async () => {
     const { gen, res, usage } = await run();
     expect(gen.calls[0].model).toBe(MODELS.discovery);
-    const tools = gen.calls[0].tools as Record<string, { args?: { maxUses?: number }; maxUses?: number }>;
-    const tool = Object.values(tools)[0];
-    expect(JSON.stringify(tool)).toContain("8");
+    const tools = gen.calls[0].tools as Record<string, { args?: { maxUses?: number } }>;
+    expect(tools.web_search.args?.maxUses).toBe(8);
     expect(Object.keys(tools)).toContain("web_search");
     expect(res.companies).toHaveLength(1);
     expect(res.shortfallNote).toBe("Only one found");
@@ -131,6 +135,13 @@ describe("discoverCompanies", () => {
     expect(prompt).toContain("Tried 20 jury trials");
     expect(prompt).not.toMatch(/candidate name|full name|first name|last name/i);
     expect(prompt).not.toMatch(/@/);
+  });
+
+  test("a NaN limit never reaches the prompt", async () => {
+    const gen = fakeGenerate({ companies: [], shortfallNote: null });
+    await discoverCompanies(mpc, known, Number.NaN, { generate: gen });
+    expect(gen.calls[0].prompt).not.toContain("NaN");
+    expect(gen.calls[0].prompt).toContain("20 companies");
   });
 
   test("limit is bounded to 20 in the prompt and facts to 15", async () => {

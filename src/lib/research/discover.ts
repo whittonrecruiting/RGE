@@ -135,8 +135,10 @@ export function cleanDiscovered(raw: unknown, limit: number): DiscoveredCompany[
     if (!name || !domain || !VALID_DOMAIN.test(domain) || isFreemail(domain) || seen.has(domain)) continue;
     const whyCompany = sentence(r.whyCompany);
     if (!whyCompany) continue;
-    seen.add(domain);
     const postingUrl = httpsUrl(r.postingUrl);
+    const sourceUrl = httpsUrl(r.sourceUrl) ?? postingUrl;
+    if (!sourceUrl) continue;
+    seen.add(domain);
     const kind: ProspectKind = r.kind === "advertised" && postingUrl ? "advertised" : "speculative";
     const scores = (r.scores && typeof r.scores === "object" ? r.scores : {}) as Record<string, unknown>;
     const titles = Array.isArray(r.decisionMakerTitles) ? r.decisionMakerTitles.map((t) => sentence(t)).filter(Boolean).slice(0, MAX_TITLES) : [];
@@ -161,10 +163,11 @@ export function cleanDiscovered(raw: unknown, limit: number): DiscoveredCompany[
         specialty: clamp(scores.specialty, 3),
         seniority: clamp(scores.seniority, 2),
         location: clamp(scores.location, 2),
-        hiringSignal: clamp(scores.hiringSignal, 2),
+        // A speculative target has no known opening, so it never carries a hiring signal.
+        hiringSignal: kind === "advertised" ? clamp(scores.hiringSignal, 2) : 0,
       },
       whyCompany,
-      sourceUrl: httpsUrl(r.sourceUrl) ?? postingUrl ?? "",
+      sourceUrl,
     });
   }
   return out;
@@ -208,7 +211,7 @@ export async function discoverCompanies(
   deps: { generate?: GenerateFn; onUsage?: (u: AiUsage) => void },
 ): Promise<{ companies: DiscoveredCompany[]; shortfallNote: string | null }> {
   const generate = deps.generate ?? defaultGenerate;
-  const cap = Math.max(1, Math.min(MAX_DISCOVERY_LIMIT, Math.round(limit)));
+  const cap = Number.isFinite(limit) ? Math.max(1, Math.min(MAX_DISCOVERY_LIMIT, Math.round(limit))) : MAX_DISCOVERY_LIMIT;
   const out = (await generate({
     schema: discoverySchema,
     model: MODELS.discovery,
