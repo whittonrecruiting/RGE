@@ -7,13 +7,15 @@ import { z } from "zod";
 import { asOwner, createTestDb, type TestDb } from "../helpers/test-db";
 import { seedMembers, type MemberFixtures } from "../helpers/as-member";
 
-const provider = vi.hoisted(() => ({ ids: [] as string[] }));
+const provider = vi.hoisted(() => ({ ids: [] as string[], fail: true, text: vi.fn() }));
 vi.mock("@ai-sdk/anthropic", () => ({
   anthropic: (id: string) => {
     provider.ids.push(id);
-    throw new Error("stubbed provider");
+    if (provider.fail) throw new Error("stubbed provider");
+    return { id };
   },
 }));
+vi.mock("ai", async (importOriginal) => ({ ...(await importOriginal<typeof import("ai")>()), generateText: provider.text }));
 
 let db: TestDb;
 let close: (() => Promise<void>) | undefined;
@@ -25,6 +27,8 @@ beforeEach(async () => {
   close = t.close;
   f = await seedMembers(db);
   provider.ids.length = 0;
+  provider.fail = true;
+  provider.text.mockReset();
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -46,6 +50,30 @@ describe("defaultGenerate", () => {
     await expect(defaultGenerate({ schema: z.object({}), system: "s", prompt: "p", model: MODELS.bulk })).rejects.toThrow();
     await expect(defaultGenerate({ schema: z.object({}), system: "s", prompt: "p" })).rejects.toThrow();
     expect(provider.ids).toEqual(["claude-haiku-5-5", MODELS.extract]);
+  });
+});
+
+describe("defaultGenerate tool path", () => {
+  test("reports usage and web searches summed over every step", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+    provider.fail = false;
+    const search = { toolName: "web_search" };
+    provider.text.mockResolvedValue({
+      output: { ok: true },
+      // Last step only: what the old code read.
+      usage: { inputTokens: 100, outputTokens: 10 },
+      toolCalls: [search],
+      totalUsage: { inputTokens: 1000, outputTokens: 250 },
+      steps: [
+        { toolCalls: [search, search] },
+        { toolCalls: [search, { toolName: "other_tool" }] },
+        { toolCalls: [] },
+      ],
+    });
+    const onUsage = vi.fn();
+    const out = await defaultGenerate({ schema: z.object({ ok: z.boolean() }), system: "s", prompt: "p", tools: { web_search: {} }, model: MODELS.discovery, onUsage });
+    expect(out).toEqual({ ok: true });
+    expect(onUsage).toHaveBeenCalledWith({ inputTokens: 1000, outputTokens: 250, webSearches: 3 });
   });
 });
 

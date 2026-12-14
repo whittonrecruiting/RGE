@@ -62,10 +62,14 @@ export const defaultGenerate: GenerateFn = async ({ schema, system, prompt, tool
       output: Output.object({ schema }),
       stopWhen: isStepCount(6),
     });
+    // result.usage and result.toolCalls cover the last step only; the model may search in earlier steps.
     onUsage?.({
-      inputTokens: count(result.usage?.inputTokens),
-      outputTokens: count(result.usage?.outputTokens),
-      webSearches: (result.toolCalls ?? []).filter((c) => c.toolName === "web_search").length,
+      inputTokens: count(result.totalUsage?.inputTokens),
+      outputTokens: count(result.totalUsage?.outputTokens),
+      webSearches: (result.steps ?? []).reduce(
+        (n, step) => n + (step.toolCalls ?? []).filter((c) => c.toolName === "web_search").length,
+        0,
+      ),
     });
     return result.output;
   }
