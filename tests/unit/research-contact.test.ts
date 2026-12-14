@@ -143,6 +143,31 @@ describe("findDecisionMaker", () => {
     expect(r).toMatchObject({ found: true, source: "web", name: "Dana Example", email: "dana@examplelaw.example.com", url: "https://examplelaw.example.com/team" });
   });
 
+  test("web search is capped at 3 uses and its usage reaches onUsage", async () => {
+    const usage: unknown[] = [];
+    const gen = fakeGenerate(webPick, { inputTokens: 5, outputTokens: 6, webSearches: 2 });
+    await findDecisionMaker(input(), { apollo: fakeApollo({}), key: "k", generate: gen, onSearch: () => {}, onUsage: (u) => void usage.push(u) });
+    const tools = gen.calls[0]!.tools as Record<string, { args?: { maxUses?: number } }>;
+    expect(tools.web_search!.args?.maxUses).toBe(3);
+    expect(usage).toEqual([{ inputTokens: 5, outputTokens: 6, webSearches: 2 }]);
+  });
+
+  test("a web result with a missing or null rule is rejected", async () => {
+    const empty = fakeApollo({});
+    const { rule: _omit, ...noRule } = webPick;
+    expect(await findDecisionMaker(input(), deps(empty, fakeGenerate(noRule)).d)).toEqual({ found: false, reason: "no_decision_maker" });
+    expect(await findDecisionMaker(input(), deps(empty, fakeGenerate({ ...webPick, rule: null })).d)).toEqual({ found: false, reason: "no_decision_maker" });
+  });
+
+  test("Apollo fields are collapsed and capped in the prompt", async () => {
+    const apollo = fakeApollo({ titleResults: [{ id: "a1", firstName: "Pat", lastNameObfuscated: "Ex***", title: "Managing\n\nPartner\n" + "x".repeat(500) }] });
+    const gen = fakeGenerate({ personId: "a1", rule: "most_senior", whyPerson: "x" });
+    await findDecisionMaker(input(), deps(apollo, gen).d);
+    const line = gen.calls[0]!.prompt.split("\n").find((l) => l.startsWith("- id a1"))!;
+    expect(line).toContain("Managing Partner");
+    expect(line.length).toBeLessThan(300);
+  });
+
   test("a web result without a quote containing the name is rejected", async () => {
     const empty = fakeApollo({});
     const bad = { ...webPick, quote: "Our team leads with care." };

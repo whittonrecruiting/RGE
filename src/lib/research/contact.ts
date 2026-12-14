@@ -86,7 +86,7 @@ function acceptRule(rule: Rule | null | undefined, title: string, input: FindInp
 }
 
 async function pickFromApollo(people: ApolloPerson[], input: FindInput, deps: FindDeps): Promise<DecisionMakerResult> {
-  const list = people.map((p) => `- id ${p.id}: ${p.firstName} ${p.lastNameObfuscated ?? ""}, ${p.title ?? "(no title)"}`.trimEnd());
+  const list = people.map((p) => `- id ${text(p.id, 60)}: ${text(p.firstName, 60)} ${text(p.lastNameObfuscated, 60)}, ${text(p.title, 150) || "(no title)"}`);
   const out = await deps.generate({
     schema: pickSchema,
     model: MODELS.bulk,
@@ -148,7 +148,8 @@ async function webFallback(input: FindInput, deps: FindDeps): Promise<DecisionMa
   const page = httpsHost(d.url);
   const quote = text(d.quote, 600);
   if (!name || !title || !page || !quote.toLowerCase().includes(name.toLowerCase())) return NONE;
-  const rule = acceptRule(d.rule ?? "most_senior", title, input);
+  // A missing rule is not defaulted: the model must name the agency rule that applies, or the result is rejected.
+  const rule = acceptRule(d.rule, title, input);
   if (!rule) return NONE;
   // An email counts only when the page is the company's own site and the address is on its domain.
   const email = d.email ? normalizeEmail(d.email) : null;
