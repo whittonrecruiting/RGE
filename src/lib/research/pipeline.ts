@@ -229,7 +229,9 @@ export async function processCandidate(agencyId: string, candidateId: string, de
   const domain = normalizeDomain(ctx.candidate.domain) ?? ctx.candidate.domain.trim().toLowerCase();
   const st: State = { ...((ctx.candidate.state as State | null) ?? {}) };
   const mpc = ctx.mpc;
-  const preview = ctx.run.kind === "preview";
+  // research_runs.paid_lookups is the one source of truth: false (previews) means no paid email
+  // lookup and no capacity limit.
+  const preview = !ctx.run.paidLookups;
   const segments = segmentsFor({ specialtyTags: mpc.specialtyTags, location: mpc.location ?? "", targetCities: mpc.targetCities });
   const base = { agencyId, runId: ctx.run.id, mpcId: mpc.id, candidateId };
   const log = (tx: Tx, step: LogStepName, input: unknown, output?: unknown) => logStep(tx, { ...base, step, input, output });

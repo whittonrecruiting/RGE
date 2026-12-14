@@ -20,8 +20,8 @@ import { encryptToken } from "@/lib/google/crypto";
 import { updateMpc } from "@/lib/mpc/actions";
 import type { DiscoveredCompany } from "@/lib/research/discover";
 import { startPreviewRun } from "@/lib/research/preview-action";
-import { EXHAUSTED_AFTER, ensureDailyRun, finishRun, localDate, localTime, MAX_ATTEMPTS, runDiscovery } from "@/lib/research/run";
-import { runResearchTick } from "@/lib/research/tick";
+import { EXHAUSTED_AFTER, ensureDailyRun, finishRun, localDate, localTime, MAX_ATTEMPTS, RECHECK_MIN_MS, recheckPostings, runDiscovery } from "@/lib/research/run";
+import { CANDIDATE_MIN_MS, DISCOVERY_MIN_MS, runResearchTick } from "@/lib/research/tick";
 import { fakeGenerate } from "../helpers/fake-ai";
 import { asMember, membersOf, type MemberFixtures } from "../helpers/as-member";
 import { asOwner, createTestDb, seedAgencies, type SeededAgency, type TestDb } from "../helpers/test-db";
@@ -37,7 +37,8 @@ const MON_1000 = new Date("2026-12-14T17:00:00Z");
 const MON_1800 = new Date("2026-12-15T01:00:00Z");
 const FRI_0500 = new Date("2026-12-18T12:00:00Z");
 const TODAY = "2026-12-14";
-const FAR = () => Date.now() + 60_000;
+const FAR = () => Date.now() + 600_000;
+const NO_MIN = { discovery: 0, candidate: 0 };
 const savedKey = process.env.RGE_TOKEN_KEY;
 
 let db: TestDb;
@@ -322,6 +323,25 @@ describe("runDiscovery", () => {
     const again = (await candidateRows()).find((c) => c.mpcId === low2);
     expect(again).toMatchObject({ status: "done", outcome: "taken_by_higher_priority" });
   });
+
+  test("a run MPC closed while discovery ran stays closed and takes no candidates", async () => {
+    await seedKey();
+    const mpcId = await seedMpc();
+    const runId = await seedRun();
+    const rm = await seedRunMpc(runId, mpcId, { status: "discovering" });
+    const inner = fakeGenerate({ companies: [discovered("late.example.com")], shortfallNote: null });
+    const generate = Object.assign(
+      async (...args: Parameters<typeof inner>) => {
+        // The run is stopped while the model is still answering.
+        await owner((tx) => tx.update(researchRunMpcs).set({ status: "done", shortfallReason: "Ran out of time before the send window closed" }).where(eq(researchRunMpcs.id, rm)));
+        return inner(...args);
+      },
+      { calls: inner.calls },
+    ) as typeof inner;
+    await runDiscovery(a.id, rm, { generate, now: () => MON_0500 });
+    expect((await runMpcRows())[0]).toMatchObject({ status: "done", shortfallReason: "Ran out of time before the send window closed" });
+    expect(await candidateRows()).toHaveLength(0);
+  });
 });
 
 describe("runResearchTick", () => {
@@ -438,6 +458,118 @@ describe("runResearchTick", () => {
     expect(out.steps).toBe(3);
     expect((await runs())[0]).toMatchObject({ status: "done" });
   });
+
+  test("nothing is claimed without enough time left to finish it", async () => {
+    await seedKey();
+    const mpcId = await seedMpc();
+    const runId = await seedRun();
+    const rm = await seedRunMpc(runId, mpcId);
+    await seedCandidates(runId, rm, mpcId, 1);
+    await seedRunMpc(runId, await seedMpc(), { status: "pending" });
+    const processCandidate = vi.fn(async (agencyId: string, id: string) => {
+      await asOwner(db, (tx) => tx.update(researchCandidates).set({ status: "done", leasedUntil: null }).where(eq(researchCandidates.id, id)));
+      return "done" as const;
+    });
+    const generate = fakeGenerate({ companies: [], shortfallNote: null });
+    // Under a minute left: no candidate, no discovery.
+    await runResearchTick(Date.now() + CANDIDATE_MIN_MS - 1_000, { now: () => MON_1000, processCandidate, generate });
+    expect(processCandidate).not.toHaveBeenCalled();
+    expect(generate.calls).toHaveLength(0);
+    expect((await candidateRows())[0]!.attempts).toBe(0);
+    // Enough for a candidate but not for a discovery.
+    await runResearchTick(Date.now() + DISCOVERY_MIN_MS - 1_000, { now: () => MON_1000, processCandidate, generate });
+    expect(processCandidate).toHaveBeenCalledTimes(1);
+    expect(generate.calls).toHaveLength(0);
+    expect((await runMpcRows()).find((r) => r.status === "pending")).toBeDefined();
+  });
+
+  test("one agency's deep queue does not starve another agency", async () => {
+    const first = a;
+    await seedKey();
+    const deepMpc = await seedMpc();
+    const deepRun = await seedRun();
+    const deepRm = await seedRunMpc(deepRun, deepMpc);
+    await seedCandidates(deepRun, deepRm, deepMpc, 200);
+    [a] = await seedAgencies(db, 1);
+    const second = a;
+    await seedKey();
+    const smallMpc = await seedMpc();
+    const smallRun = await seedRun();
+    const smallRm = await seedRunMpc(smallRun, smallMpc);
+    const [smallId] = await seedCandidates(smallRun, smallRm, smallMpc, 1);
+    a = first;
+    const seen: string[] = [];
+    const processCandidate = async (agencyId: string, id: string) => {
+      seen.push(agencyId);
+      await new Promise((r) => setTimeout(r, 20));
+      await asOwner(db, (tx) => tx.update(researchCandidates).set({ status: "done", leasedUntil: null }).where(eq(researchCandidates.id, id)));
+      return "done" as const;
+    };
+    // Far less time than the deep queue needs.
+    await runResearchTick(Date.now() + 1_500, { now: () => MON_1000, processCandidate, minRemainingMs: NO_MIN });
+    const small = await asOwner(db, (tx) => tx.select().from(researchCandidates).where(eq(researchCandidates.id, smallId!)));
+    expect(small[0]!.status).toBe("done");
+    expect(seen).toContain(second.id);
+    expect(seen.filter((x) => x === first.id).length).toBeGreaterThan(0);
+    expect(seen.filter((x) => x === first.id).length).toBeLessThan(200);
+  });
+
+  test("parking gives back the attempt it was claimed with", async () => {
+    await seedKey();
+    const mpcId = await seedMpc();
+    const runId = await seedRun();
+    const rm = await seedRunMpc(runId, mpcId, { found: 10, target: 10 });
+    await seedCandidates(runId, rm, mpcId, 1);
+    const processCandidate = vi.fn(async (agencyId: string, id: string) => {
+      await asOwner(db, (tx) => tx.update(researchCandidates).set({ status: "parked", outcome: "parked" }).where(eq(researchCandidates.id, id)));
+      return "parked" as const;
+    });
+    for (let i = 0; i < MAX_ATTEMPTS + 1; i++) {
+      await runResearchTick(FAR(), { now: () => MON_1000, processCandidate });
+      const [c] = await candidateRows();
+      expect(c).toMatchObject({ status: "parked", attempts: 0 });
+      // With nothing queued the run finished. Reopen it as if a slot had freed up mid-run.
+      await owner(async (tx) => {
+        await tx.update(researchRuns).set({ status: "running", finishedAt: null }).where(eq(researchRuns.id, runId));
+        await tx.update(researchRunMpcs).set({ status: "qualifying", found: 10, shortfallReason: null }).where(eq(researchRunMpcs.id, rm));
+        await tx.update(researchCandidates).set({ status: "queued", outcome: null }).where(eq(researchCandidates.runMpcId, rm));
+      });
+    }
+    expect(processCandidate).toHaveBeenCalledTimes(MAX_ATTEMPTS + 1);
+  });
+
+  test("posting re-checks stop at the deadline and carry on where they stopped", async () => {
+    await seedKey();
+    const mpcId = await seedMpc();
+    const earlier = await seedRun({ runDate: "2026-12-10", status: "done" });
+    const urls = ["https://one.example.com/careers/1", "https://two.example.com/careers/2"];
+    await owner(async (tx) => {
+      for (const [i, url] of urls.entries()) {
+        const [c] = await tx.insert(companies).values({ agencyId: a.id, name: `Firm ${i}` }).returning();
+        await tx.insert(companyDomains).values({ agencyId: a.id, companyId: c.id, domain: new URL(url).hostname });
+        const [p] = await tx.insert(postings).values({ agencyId: a.id, companyId: c.id, url, title: "Associate", source: "company_site" }).returning();
+        await tx.insert(prospects).values({
+          agencyId: a.id, runId: earlier, mpcId, companyId: c.id, postingId: p.id, kind: "advertised", bucket: "clean",
+          whyCompany: "Fits the candidate's litigation work.", createdAt: new Date(`2026-12-1${i}T12:00:00Z`),
+        });
+      }
+    });
+    const runId = await seedRun();
+    const fetched: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      await new Promise((r) => setTimeout(r, 50));
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    // Time for one check only.
+    expect(await recheckPostings(a.id, runId, MON_0500, { fetchImpl, deadline: Date.now() + RECHECK_MIN_MS + 30 })).toBe(1);
+    // The most recently used posting goes first.
+    expect(fetched.every((u) => u.startsWith(urls[1]!))).toBe(true);
+    fetched.length = 0;
+    expect(await recheckPostings(a.id, runId, MON_0500, { fetchImpl })).toBe(1);
+    expect(fetched.every((u) => u.startsWith(urls[0]!))).toBe(true);
+    expect(await recheckPostings(a.id, runId, MON_0500, { fetchImpl })).toBe(0);
+  });
 });
 
 describe("finishRun", () => {
@@ -498,6 +630,18 @@ describe("finishRun", () => {
     const [cleared] = await owner((tx) => tx.select().from(mpcs).where(eq(mpcs.id, mpcId)));
     expect(cleared!.exhaustedAt).toBeNull();
     expect(cleared!.researchEmptyStreak).toBe(0);
+  });
+
+  test("a daily run whose companies were never looked up does not count as empty", async () => {
+    const mpcId = await seedMpc();
+    const runId = await seedRun();
+    await seedRunMpc(runId, mpcId);
+    await seedProspects(runId, mpcId, [
+      { bucket: "needs_research", codes: ["provider_failing"] },
+      { bucket: "needs_research", codes: ["budget_reached"] },
+    ]);
+    await finishRun(a.id, runId);
+    expect((await owner((tx) => tx.select().from(mpcs).where(eq(mpcs.id, mpcId))))[0]!.researchEmptyStreak).toBe(0);
   });
 
   test("finishing twice changes nothing the second time", async () => {

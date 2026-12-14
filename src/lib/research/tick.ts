@@ -15,6 +15,7 @@ import { processCandidate as realProcessCandidate, releaseReservation, type Pipe
 import {
   closeRunMpc,
   dailyWindow,
+  recheckPostings,
   ensureDailyRun,
   finishRun,
   LEASE_MS,
@@ -32,14 +33,26 @@ export const RETRY_BACKOFF_MS = 60_000;
 /** How long an idle worker waits for a busy one (a discovery about to queue work) before checking again. */
 const IDLE_WAIT_MS = 100;
 const MAX_ERROR_CHARS = 300;
+/**
+ * No discovery starts with less than this left before the function is killed: a discovery that is
+ * killed never records its AI usage, so it would be retried and never count against the ceiling.
+ */
+export const DISCOVERY_MIN_MS = 120_000;
+/** No candidate starts with less than this left before the function is killed. */
+export const CANDIDATE_MIN_MS = 60_000;
+/** Posting re-checks run before an agency's other work, at most this long per agency per tick. */
+export const RECHECK_BUDGET_MS = 60_000;
 
 export type TickDeps = Partial<PipelineDeps> & {
   /** Test overrides for the two kinds of work. */
   processCandidate?: (agencyId: string, candidateId: string, deps: PipelineDeps) => Promise<"done" | "parked">;
   runDiscovery?: (agencyId: string, runMpcId: string, deps: DiscoveryDeps) => Promise<void>;
+  /** Test override of DISCOVERY_MIN_MS and CANDIDATE_MIN_MS. */
+  minRemainingMs?: { discovery: number; candidate: number };
 };
 
-type Resolved = PipelineDeps & Required<Pick<TickDeps, "processCandidate" | "runDiscovery">>;
+type Resolved = PipelineDeps &
+  Required<Pick<TickDeps, "processCandidate" | "runDiscovery">> & { minRemainingMs: { discovery: number; candidate: number } };
 
 const leaseExpired = (col: typeof researchCandidates.leasedUntil | typeof researchRunMpcs.leasedUntil) => or(isNull(col), lt(col, sql`now()`));
 const leaseFor = (ms: number) => sql`now() + ${ms} * interval '1 millisecond'`;
@@ -148,8 +161,19 @@ async function workCandidate(agencyId: string, c: Claimed, deps: Resolved): Prom
     return;
   }
   try {
-    await deps.processCandidate(agencyId, c.id, deps);
-    await withAgency(agencyId, (tx) => tx.update(researchCandidates).set({ leasedUntil: null }).where(eq(researchCandidates.id, c.id)));
+    const result = await deps.processCandidate(agencyId, c.id, deps);
+    // Parking is waiting for a slot, not a failed try: the attempt it was claimed with is given back,
+    // so a candidate requeued later is not failed for having waited.
+    await withAgency(agencyId, (tx) =>
+      tx
+        .update(researchCandidates)
+        .set(
+          result === "parked"
+            ? { leasedUntil: null, attempts: sql`greatest(${researchCandidates.attempts} - 1, 0)` }
+            : { leasedUntil: null },
+        )
+        .where(eq(researchCandidates.id, c.id)),
+    );
   } catch (e) {
     const error = await sanitize(agencyId, e);
     if (c.attempts >= MAX_ATTEMPTS) {
@@ -300,17 +324,22 @@ async function settled(agencyId: string, runId: string, running: boolean): Promi
   });
 }
 
-/** Up to PARALLEL workers claim and work items until nothing is left or the deadline passes. */
-async function workAgency(agencyId: string, settings: Settings, deps: Resolved, deadline: number): Promise<number> {
+/**
+ * Up to PARALLEL workers claim and work items until nothing is left or the agency's time slice ends.
+ * Nothing is claimed unless enough time is left before the hard deadline (the function being killed)
+ * for it to finish: DISCOVERY_MIN_MS for a discovery, CANDIDATE_MIN_MS for a candidate. Work started
+ * inside the slice may run past it; only the hard deadline kills.
+ */
+async function workAgency(agencyId: string, settings: Settings, deps: Resolved, sliceEnd: number, deadline: number): Promise<number> {
   let steps = 0;
   let busy = 0;
   const worker = async () => {
-    while (Date.now() < deadline) {
+    while (Date.now() < sliceEnd && deadline - Date.now() >= deps.minRemainingMs.candidate) {
       const now = deps.now();
       busy++;
       let did = false;
       try {
-        const rm = await claimRunMpc(agencyId, settings, now);
+        const rm = deadline - Date.now() >= deps.minRemainingMs.discovery ? await claimRunMpc(agencyId, settings, now) : null;
         if (rm) {
           await workDiscovery(agencyId, rm, deps);
           did = true;
@@ -337,6 +366,23 @@ async function workAgency(agencyId: string, settings: Settings, deps: Resolved, 
   return steps;
 }
 
+/** The cron period: the starting agency rotates once per period. */
+const TICK_PERIOD_MS = 300_000;
+
+/** Carries on re-checking the postings of today's running daily run where the last call stopped. */
+async function recheckDaily(agencyId: string, settings: Settings, deps: Resolved, until: number): Promise<void> {
+  const { today, open } = dailyWindow(deps.now(), settings);
+  if (!open) return;
+  const [run] = await withAgency(agencyId, (tx) =>
+    tx
+      .select({ id: researchRuns.id })
+      .from(researchRuns)
+      .where(and(eq(researchRuns.kind, "daily"), eq(researchRuns.runDate, today), eq(researchRuns.status, "running")))
+      .limit(1),
+  );
+  if (run) await recheckPostings(agencyId, run.id, deps.now(), { fetchImpl: deps.fetchImpl, deadline: until });
+}
+
 /**
  * One tick over every enabled agency: ensure today's daily run, settle unfinished runs, work the
  * queue (discovery first, then candidates), and settle again so finished runs are closed.
@@ -349,29 +395,44 @@ export async function runResearchTick(deadline: number, deps: TickDeps = {}): Pr
     now: deps.now ?? (() => new Date()),
     processCandidate: deps.processCandidate ?? realProcessCandidate,
     runDiscovery: deps.runDiscovery ?? realRunDiscovery,
+    minRemainingMs: deps.minRemainingMs ?? { discovery: DISCOVERY_MIN_MS, candidate: CANDIDATE_MIN_MS },
   };
   const agencyRows = await withSystem((tx) => tx.select({ id: agencies.id }).from(agencies).where(eq(agencies.enabled, true)));
   for (const agency of agencyRows) {
     if (Date.now() > deadline) break;
     try {
-      await ensureDailyRun(agency.id, resolved.now(), { fetchImpl: resolved.fetchImpl });
+      // Posting re-checks are bounded here; what is left is picked up by the agency's work turn.
+      const recheckBy = Math.min(deadline, Date.now() + RECHECK_BUDGET_MS / Math.max(agencyRows.length, 1));
+      await ensureDailyRun(agency.id, resolved.now(), { fetchImpl: resolved.fetchImpl, deadline: recheckBy });
     } catch {
       // One agency failing to plan must not stop the others.
       console.warn("Research planning failed for one agency");
     }
   }
+  // Fairness: the starting agency rotates every tick, and on the first pass each agency gets an
+  // equal share of the time still left, so one deep queue cannot starve the agencies after it. An
+  // agency that runs out of work early leaves its time to the rest; a second pass hands any time
+  // still left to whoever has work.
+  const n = agencyRows.length;
+  const start = n > 0 ? Math.floor(Date.now() / TICK_PERIOD_MS) % n : 0;
+  const order = [...agencyRows.slice(start), ...agencyRows.slice(0, start)];
   let steps = 0;
-  for (const agency of agencyRows) {
-    if (Date.now() > deadline) break;
-    try {
-      const settings = await getSettings(agency.id);
-      await settleAgency(agency.id, settings, resolved.now());
-      steps += await workAgency(agency.id, settings, resolved, deadline);
-      await settleAgency(agency.id, settings, resolved.now());
-    } catch {
-      // One agency failing must not stop later agencies. No error text: it could carry data.
-      console.warn("Research tick failed for one agency");
+  for (const pass of ["share", "rest"] as const) {
+    for (let i = 0; i < order.length; i++) {
+      const agency = order[i]!;
+      if (deadline - Date.now() < resolved.minRemainingMs.candidate) break;
+      const sliceEnd = pass === "share" ? Date.now() + (deadline - Date.now()) / (order.length - i) : deadline;
+      try {
+        const settings = await getSettings(agency.id);
+        await settleAgency(agency.id, settings, resolved.now());
+        await recheckDaily(agency.id, settings, resolved, Math.min(sliceEnd, Date.now() + RECHECK_BUDGET_MS));
+        steps += await workAgency(agency.id, settings, resolved, sliceEnd, deadline);
+        await settleAgency(agency.id, settings, resolved.now());
+      } catch {
+        // One agency failing must not stop later agencies. No error text: it could carry data.
+        console.warn("Research tick failed for one agency");
+      }
     }
   }
-  return { agencies: agencyRows.length, steps };
+  return { agencies: n, steps };
 }

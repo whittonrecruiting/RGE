@@ -1,7 +1,7 @@
 // Daily research runs: planning at 05:00 agency time, discovery per MPC, and finishing a run.
 // The cron tick (tick.ts) drives these; every database step runs inside withAgency.
 
-import { and, asc, count, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import type { Tx } from "@/db/client";
 import {
   aiUsage,
@@ -38,8 +38,10 @@ export const MAX_ATTEMPTS = 3;
 export const EXHAUSTED_AFTER = 3;
 export const PREVIEW_LIMITS = { perMpcPerDay: 1, perAgencyPerDay: 10 } as const;
 
-/** Postings re-checked per daily run, most recent prospects first. Bounds the network time of planning. */
+/** Postings re-checked per call, most recently used first. The rest wait for the next tick. */
 const RECHECK_LIMIT = 50;
+/** One posting check can take up to the ATS timeout (15 s); none starts with less time than this left. */
+export const RECHECK_MIN_MS = 20_000;
 
 export const STOP_NO_CAPACITY = "No connected inbox, nothing researched";
 export const STOP_NO_KEY = "No data provider key connected, nothing researched";
@@ -95,7 +97,11 @@ const message = (e: unknown) => (e instanceof Error ? e.message : "Unknown error
  * the send window closes, with no daily run yet for the local date. Returns the run id or null.
  * Zero capacity, or no usable data provider key, creates a run that is already done and nothing else runs.
  */
-export async function ensureDailyRun(agencyId: string, now: Date, deps: { fetchImpl?: typeof fetch } = {}): Promise<string | null> {
+export async function ensureDailyRun(
+  agencyId: string,
+  now: Date,
+  deps: { fetchImpl?: typeof fetch; deadline?: number } = {},
+): Promise<string | null> {
   const settings = await getSettings(agencyId);
   const local = localParts(now, settings.timeZone);
   if (!settings.sendDays.includes(local.weekday)) return null;
@@ -150,7 +156,7 @@ export async function ensureDailyRun(agencyId: string, now: Date, deps: { fetchI
   });
   if (!planned) return null;
   if (planned.planned) {
-    await recheckPostings(agencyId, planned.runId, now, deps.fetchImpl ?? fetch);
+    await recheckPostings(agencyId, planned.runId, now, { fetchImpl: deps.fetchImpl, deadline: deps.deadline });
   } else {
     await finishRun(agencyId, planned.runId);
   }
@@ -161,12 +167,28 @@ export async function ensureDailyRun(agencyId: string, now: Date, deps: { fetchI
  * Re-checks the postings behind open advertised prospects from earlier daily runs. A posting that is
  * no longer live moves its prospects to Needs research with posting_gone, so no draft ever tells a
  * firm it is hiring when it is not. A failed check changes nothing.
+ *
+ * Bounded by the deadline: no check starts with less than RECHECK_MIN_MS left. A posting counts as
+ * re-checked for this run once its row was updated after the run started (upsertPosting always
+ * touches updated_at), so the tick calls this again and it carries on where it stopped.
  */
-async function recheckPostings(agencyId: string, runId: string, now: Date, fetchImpl: typeof fetch): Promise<void> {
+export async function recheckPostings(
+  agencyId: string,
+  runId: string,
+  now: Date,
+  opts: { fetchImpl?: typeof fetch; deadline?: number } = {},
+): Promise<number> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
+  if (Date.now() + RECHECK_MIN_MS > deadline) return 0;
+  const [run] = await withAgency(agencyId, (tx) =>
+    tx.select({ startedAt: researchRuns.startedAt, kind: researchRuns.kind, status: researchRuns.status }).from(researchRuns).where(eq(researchRuns.id, runId)),
+  );
+  if (!run || run.kind !== "daily" || run.status !== "running") return 0;
   const domainOf = sql<string | null>`(select min(${companyDomains.domain}) from ${companyDomains} where ${companyDomains.companyId} = ${postings.companyId})`;
   const rows = await withAgency(agencyId, (tx) =>
     tx
-      .selectDistinct({ postingId: postings.id, url: postings.url, title: postings.title, companyId: postings.companyId, domain: domainOf })
+      .select({ postingId: postings.id, url: postings.url, title: postings.title, companyId: postings.companyId, domain: domainOf })
       .from(prospects)
       .innerJoin(researchRuns, eq(researchRuns.id, prospects.runId))
       .innerJoin(postings, eq(postings.id, prospects.postingId))
@@ -177,12 +199,18 @@ async function recheckPostings(agencyId: string, runId: string, now: Date, fetch
           inArray(prospects.bucket, ["clean", "flagged"]),
           eq(researchRuns.kind, "daily"),
           ne(prospects.runId, runId),
+          lt(postings.updatedAt, run.startedAt),
         ),
       )
-      .orderBy(asc(postings.id))
+      .groupBy(postings.id)
+      // Most recently used postings first: their prospects are the likeliest to be drafted next.
+      .orderBy(desc(sql`max(${prospects.createdAt})`), asc(postings.id))
       .limit(RECHECK_LIMIT),
   );
+  let checkedCount = 0;
   for (const row of rows) {
+    if (Date.now() + RECHECK_MIN_MS > deadline) break;
+    checkedCount++;
     const checked = await checkPosting({ url: row.url, title: row.title, companyDomain: row.domain ?? "" }, { fetchImpl, now });
     // An aggregator posting can never be checked, so it is never called gone here.
     const gone = !checked.checkFailed && !checked.live && checked.source !== "aggregator";
@@ -214,6 +242,7 @@ async function recheckPostings(agencyId: string, runId: string, now: Date, fetch
       });
     });
   }
+  return checkedCount;
 }
 
 export type DiscoveryDeps = { generate: GenerateFn; now: () => Date };
@@ -315,6 +344,9 @@ async function queueCandidates(
     // One discovery at a time settles overlaps for a run.
     const [run] = await tx.select({ status: researchRuns.status }).from(researchRuns).where(eq(researchRuns.id, runId)).for("update");
     const running = run?.status === "running";
+    // A run MPC closed meanwhile (run stopped or finished, discovery given up) takes no candidates.
+    const [current] = await tx.select({ status: researchRunMpcs.status }).from(researchRunMpcs).where(eq(researchRunMpcs.id, runMpc.id));
+    if (!current || current.status === "done") return;
     const alloc: AllocMpc[] = await tx
       .select({ mpcId: researchRunMpcs.mpcId, ownerUserId: researchRunMpcs.ownerUserId, overlapPriority: mpcs.overlapPriority, createdAt: mpcs.createdAt })
       .from(researchRunMpcs)
@@ -388,7 +420,8 @@ async function queueCandidates(
     await tx
       .update(researchRunMpcs)
       .set({ status: "qualifying", discoveryNote: shortfallNote, leasedUntil: null, updatedAt: new Date() })
-      .where(eq(researchRunMpcs.id, runMpc.id));
+      // A run MPC already closed (done, e.g. the run was stopped meanwhile) stays closed.
+      .where(and(eq(researchRunMpcs.id, runMpc.id), ne(researchRunMpcs.status, "done")));
   });
 }
 
@@ -517,7 +550,9 @@ export async function finishRun(agencyId: string, runId: string): Promise<void> 
 
       // Exhausted: EXHAUSTED_AFTER daily runs in a row found no new qualified company for an MPC
       // that had a target. A run cut short, or an MPC closed early, says nothing about the market.
-      if (run.kind === "daily" && run.status === "done" && rm.target > 0 && rm.shortfallReason === null) {
+      // Prospects that were never looked up (key failing, budget reached) say nothing about the market either.
+      const blocked = mine.some((p) => p.codes.includes("provider_failing") || p.codes.includes("budget_reached"));
+      if (run.kind === "daily" && run.status === "done" && rm.target > 0 && rm.shortfallReason === null && !(found === 0 && blocked)) {
         if (found > 0) {
           await tx.update(mpcs).set({ researchEmptyStreak: 0, updatedAt: new Date() }).where(eq(mpcs.id, rm.mpcId));
         } else {
