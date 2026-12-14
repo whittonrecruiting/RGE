@@ -6,6 +6,7 @@ import { InboxesSection, inboxNotice } from "@/components/settings/inboxes-secti
 import type { InboxView } from "@/lib/inboxes/queries";
 import { DncSection } from "@/components/settings/dnc-section";
 import { ImportSection } from "@/components/settings/import-section";
+import { IntegrationsSection } from "@/components/settings/integrations-section";
 import type { DncEntry } from "@/lib/dnc/queries";
 import { TeamSection, type TeamPerson } from "@/components/settings/team-section";
 import { DEFAULT_SETTINGS, type Settings } from "@/lib/settings-defaults";
@@ -120,6 +121,8 @@ const dncEntries: DncEntry[] = [
   },
 ];
 
+const apolloView = { connected: true, hint: "1234", status: "failing" as const, lastError: "Apollo rejected the saved key" };
+
 const importPreview = {
   rows: 4321,
   newEvents: 4100,
@@ -157,6 +160,7 @@ export default async function DevSettingsPage({ searchParams }: Props) {
         />
         <TeamSection people={shown} canInvite={!readonly} />
         <DncSection entries={dncEntries} canEdit={!readonly} />
+        {!readonly && <IntegrationsSection apollo={apolloView} />}
         {!readonly && <ImportSection initial={{ mode: "preview", summary: importPreview }} />}
         <SettingsForm settings={sample} canEdit={!readonly} />
       </div>

@@ -1,0 +1,1 @@
+{"people":[{"id":"p-example-1","first_name":"Pat","last_name_obfuscated":"Sa***e","title":"Managing Partner","has_email":true},{"id":"p-example-2","first_name":"Alex","last_name_obfuscated":"Sa***e","title":null,"has_email":false}],"pagination":{"page":1,"per_page":10,"total_entries":2}}

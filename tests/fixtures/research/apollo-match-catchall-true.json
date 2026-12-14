@@ -1,0 +1,1 @@
+{"person":{"id":"p-example-1","first_name":"Pat","last_name":"Sample","title":"Managing Partner","email":"pat.sample@example.com","email_status":"verified","email_domain_catchall":true,"city":"Phoenix","state":"Arizona","organization":{"id":"o-1","name":"Example Law LLP","primary_domain":"example.com"}}}

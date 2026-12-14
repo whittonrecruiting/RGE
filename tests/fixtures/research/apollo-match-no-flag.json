@@ -1,0 +1,1 @@
+{"person":{"id":"p-example-3","first_name":"Sam","last_name":"Sample","title":"Chief Operating Officer","email":"sam.sample@example.net","email_status":"verified","extrapolated_email_confidence":0.88,"city":"Mesa","state":"Arizona","organization":{"id":"o-3","name":"Example Group","primary_domain":"example.net"}}}

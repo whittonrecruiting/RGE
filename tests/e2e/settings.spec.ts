@@ -47,6 +47,7 @@ test("Inboxes then Team come first and the rest follow in order", async ({ page 
     "Team",
     "Invite a teammate",
     "Do-not-contact companies",
+    "Integrations",
     "Import history",
     "Agency",
     "Rules",
@@ -209,4 +210,30 @@ for (const vp of [
 test("recruiters do not see the import section", async ({ page }) => {
   await page.goto("/dev/settings?view=readonly");
   await expect(page.locator("#import-history")).toHaveCount(0);
+});
+
+for (const vp of [
+  { w: 390, h: 844, name: "phone" },
+  { w: 1440, h: 900, name: "desktop" },
+]) {
+  test(`integrations section fits on ${vp.name}`, async ({ page }) => {
+    await page.setViewportSize({ width: vp.w, height: vp.h });
+    await page.goto("/dev/settings");
+    const section = page.locator("#integrations");
+    await expect(section).toBeVisible();
+    await expect(section.getByLabel("Apollo API key")).toHaveAttribute("type", "password");
+    await expect(section.getByRole("button", { name: "Save", exact: true })).toBeVisible();
+    await expect(section.getByRole("button", { name: "Test", exact: true })).toBeVisible();
+    await expect(section.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+    await expect(section.getByText("It never looks up phones or personal emails.")).toBeVisible();
+    await expect(
+      section.getByText("Not working: Apollo rejected the saved key. Research is using free checks only until this is fixed."),
+    ).toBeVisible();
+    expect(await overflowReport(page)).toEqual(FITS);
+  });
+}
+
+test("recruiters do not see the integrations section", async ({ page }) => {
+  await page.goto("/dev/settings?view=readonly");
+  await expect(page.locator("#integrations")).toHaveCount(0);
 });
