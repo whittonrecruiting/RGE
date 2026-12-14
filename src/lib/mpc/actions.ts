@@ -64,6 +64,24 @@ function parseDraftInput(input: MpcDraftInput): Parsed<MpcDraftFields> {
 const isComplete = (v: { headlineRole: string | null; location: string | null }) =>
   v.headlineRole !== null && v.location !== null;
 
+type ResearchFields = Pick<MpcFields, "targetCities" | "specialtyTags" | "workMode" | "employerType"> & { location: string | null };
+
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Research gave up on an MPC after empty daily runs (exhausted). Changing where or what it is
+ * looking for (location, target cities, specialties, work mode, employer type) starts it again.
+ */
+function researchReset(before: ResearchFields, after: ResearchFields): { exhaustedAt: null; researchEmptyStreak: 0 } | Record<string, never> {
+  const changed =
+    before.location !== after.location ||
+    !sameList(before.targetCities, after.targetCities) ||
+    !sameList(before.specialtyTags, after.specialtyTags) ||
+    before.workMode !== after.workMode ||
+    before.employerType !== after.employerType;
+  return changed ? { exhaustedAt: null, researchEmptyStreak: 0 } : {};
+}
+
 // Every action calls requireMember() itself: the layout guard does not protect server actions.
 
 export async function createMpc(input: MpcInput): Promise<CreateResult> {
@@ -108,7 +126,15 @@ export async function updateMpc(id: string, input: MpcInput | MpcDraftInput): Pr
     result = await withAgency(member.agencyId, async (tx): Promise<UpdateResult> => {
       // Locked so a concurrent status change cannot slip between this read and the write below.
       const [current] = await tx
-        .select({ ownerUserId: mpcs.ownerUserId, status: mpcs.status })
+        .select({
+          ownerUserId: mpcs.ownerUserId,
+          status: mpcs.status,
+          location: mpcs.location,
+          targetCities: mpcs.targetCities,
+          specialtyTags: mpcs.specialtyTags,
+          workMode: mpcs.workMode,
+          employerType: mpcs.employerType,
+        })
         .from(mpcs)
         .where(eq(mpcs.id, id))
         .for("update");
@@ -117,7 +143,10 @@ export async function updateMpc(id: string, input: MpcInput | MpcDraftInput): Pr
       if (current.status !== "draft") {
         const parsed = parseInput(input as MpcInput);
         if (!parsed.ok) return fail(parsed.error);
-        await tx.update(mpcs).set({ ...parsed.data, updatedAt: new Date() }).where(eq(mpcs.id, id));
+        await tx
+          .update(mpcs)
+          .set({ ...parsed.data, ...researchReset(current, parsed.data), updatedAt: new Date() })
+          .where(eq(mpcs.id, id));
         return { ok: true };
       }
       const parsed = parseDraftInput(input);
@@ -125,7 +154,7 @@ export async function updateMpc(id: string, input: MpcInput | MpcDraftInput): Pr
       const activate = isComplete(parsed.data);
       await tx
         .update(mpcs)
-        .set({ ...parsed.data, ...(activate ? { status: "active" as const } : {}), updatedAt: new Date() })
+        .set({ ...parsed.data, ...researchReset(current, parsed.data), ...(activate ? { status: "active" as const } : {}), updatedAt: new Date() })
         .where(eq(mpcs.id, id));
       return activate ? { ok: true, activated: true } : { ok: true };
     });
