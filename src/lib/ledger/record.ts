@@ -76,7 +76,8 @@ export async function addSuppression(
   return rows.length > 0 ? "added" : "already";
 }
 
-async function companyForDomain(tx: Tx, agencyId: string, domain: string, name: string | null): Promise<string> {
+/** The company for a normalized domain, created with the name (or the domain) when none exists. */
+export async function ensureCompany(tx: Tx, agencyId: string, domain: string, name: string | null): Promise<string> {
   const find = async () => {
     const [row] = await tx
       .select({ companyId: companyDomains.companyId })
@@ -136,7 +137,7 @@ export async function recordEvents(
     if (email) {
       domain = domainOf(email);
       if (!isFreemail(domain) && !own.has(domain)) {
-        companyId = await companyForDomain(tx, agencyId, domain, companyName);
+        companyId = await ensureCompany(tx, agencyId, domain, companyName);
       }
       const [contact] = await tx
         .insert(contacts)
