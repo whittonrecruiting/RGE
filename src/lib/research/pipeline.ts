@@ -58,7 +58,10 @@ type State = {
     salaryMax: number | null;
   };
   dm?: DecisionMakerResult;
+  /** Saved right after the paid match. T5 (agency mail) is decided later, in the result transaction. */
   email?: EmailLookup;
+  /** True while this candidate holds one of the run MPC's target slots (counted in research_run_mpcs.found). */
+  reserved?: boolean;
 };
 
 type Context = NonNullable<Awaited<ReturnType<typeof loadContext>>>;
@@ -74,7 +77,10 @@ type Outcome = {
 
 type Recorded = { step: LogStepName; input: unknown; output?: unknown; error?: string };
 
-/** Collects what external calls did, so it is written to the log and meters in one transaction. */
+/**
+ * Collects what external calls did. It is flushed in its own transaction after the checkpoint
+ * commits, so a failed audit write can never roll back a paid result.
+ */
 class Recorder {
   entries: Recorded[] = [];
   searches = 0;
@@ -234,8 +240,21 @@ export async function processCandidate(agencyId: string, candidateId: string, de
       .set({ state: st, updatedAt: new Date() })
       .where(eq(researchCandidates.id, candidateId));
   };
-  const finish = (o: Outcome, contactStep?: (tx: Tx) => Promise<{ contactId: string | null; outcome: Outcome }>) =>
+  const finish = (o: Outcome, contactStep?: (tx: Tx) => Promise<{ contactId: string | null; tier: EmailTier; outcome: Outcome }>) =>
     finishCandidate({ ctx, d, st, settings, segments, domain, now, candidateId, log }, o, contactStep);
+
+  // Every prospect needs a candidate-based reason. Discovery cleaning guarantees one; a row without it is a bug.
+  if (!d.whyCompany?.trim()) {
+    const error = "The discovered company has no whyCompany reason";
+    await withAgency(agencyId, async (tx) => {
+      await tx
+        .update(researchCandidates)
+        .set({ status: "failed", outcome: "failed", lastError: error, leasedUntil: null, updatedAt: new Date() })
+        .where(eq(researchCandidates.id, candidateId));
+      await logStep(tx, { ...base, step: "result", input: { domain, kind: d.kind }, error });
+    });
+    throw new Error(error);
+  }
 
   // Steps 1 to 3: company, company checks, hard filters. Free, and checkpointed together.
   if (!st.checks) {
@@ -333,13 +352,25 @@ export async function processCandidate(agencyId: string, candidateId: string, de
     if (st.posting!.stale) return finish({ needs: ["posting_stale"], infos: checks.infos });
   }
 
-  // Step 5: target. Nothing paid once the MPC has what it needs today. A preview has no capacity limit.
-  if (!preview && !st.email) {
+  // Step 5: target. A slot is reserved atomically (found + 1 while found < target) before anything paid,
+  // so parallel candidates can never pay past the target. A candidate that ends without a sendable
+  // prospect gives its slot back. A preview has no capacity limit.
+  if (!preview && !st.reserved) {
     const parked = await withAgency(agencyId, async (tx) => {
-      const [rm] = await tx.select({ found: researchRunMpcs.found, target: researchRunMpcs.target }).from(researchRunMpcs).where(eq(researchRunMpcs.id, ctx.runMpc.id));
-      if (!rm || rm.found < rm.target) return false;
-      await tx.update(researchCandidates).set({ status: "parked", outcome: "parked", updatedAt: new Date() }).where(eq(researchCandidates.id, candidateId));
-      await log(tx, "result", { found: rm.found, target: rm.target }, { status: "parked" });
+      const got = await tx
+        .update(researchRunMpcs)
+        .set({ found: sql`${researchRunMpcs.found} + 1`, updatedAt: new Date() })
+        .where(and(eq(researchRunMpcs.id, ctx.runMpc.id), sql`${researchRunMpcs.found} < ${researchRunMpcs.target}`))
+        .returning({ found: researchRunMpcs.found, target: researchRunMpcs.target });
+      if (got.length > 0) {
+        await save(tx, { reserved: true });
+        return false;
+      }
+      await tx
+        .update(researchCandidates)
+        .set({ status: "parked", outcome: "parked", leasedUntil: null, updatedAt: new Date() })
+        .where(eq(researchCandidates.id, candidateId));
+      await log(tx, "result", { runMpcId: ctx.runMpc.id }, { status: "parked", reason: "target reached" });
       return true;
     });
     if (parked) return "parked";
@@ -379,19 +410,25 @@ export async function processCandidate(agencyId: string, candidateId: string, de
     } catch (e) {
       return handleProviderError(e, rec, ctx, candidateId, finish, checks.infos);
     }
-    await withAgency(agencyId, async (tx) => {
-      await rec.flush(tx, ctx, candidateId);
-      await save(tx, { dm });
-    });
+    await withAgency(agencyId, (tx) => save(tx, { dm }));
+    await withAgency(agencyId, (tx) => rec.flush(tx, ctx, candidateId));
   }
   const dm = st.dm!;
   if (!dm.found) return finish({ needs: ["no_decision_maker"], infos: checks.infos });
 
-  // The repeat drop is decided before anything is paid for.
-  const newDm = dm.source === "apollo" ? !checks.sentPersonIds.includes(dm.personId) : dm.email !== null && !checks.sentEmails.includes(dm.email);
-  const somethingNew = (st.posting?.newPosting ?? false) || newDm;
-  if (checks.priorPitches >= 1 && !somethingNew) {
-    return finish({ drops: ["already_pitched_for_mpc"], infos: checks.infos });
+  // The repeat drop is decided before anything is paid for when the person is already known to have
+  // been pitched. It is decided again after the match, by email, because sends imported from Gmail
+  // carry no Apollo person id.
+  const newPosting = st.posting?.newPosting ?? false;
+  if (checks.priorPitches >= 1 && !newPosting) {
+    if (dm.source === "apollo" && checks.sentPersonIds.includes(dm.personId)) {
+      return finish({ drops: ["already_pitched_for_mpc"], infos: checks.infos });
+    }
+    if (dm.source === "web") {
+      // Without an address there is no way to tell whether this person was pitched before, so nothing is paid.
+      if (!dm.email) return finish({ needs: ["no_verified_email"], infos: checks.infos });
+      if (checks.sentEmails.includes(dm.email)) return finish({ drops: ["already_pitched_for_mpc"], infos: checks.infos });
+    }
   }
 
   // Step 7: email. A preview never pays for a lookup.
@@ -404,15 +441,8 @@ export async function processCandidate(agencyId: string, candidateId: string, de
       email = await lookupEmail(dm, domain, {
         apollo: recordingApollo(deps.apollo, rec),
         key: ctx.apollo.key,
-        inAgencyMail: (address) =>
-          withAgency(agencyId, async (tx) => {
-            const rows = await tx
-              .select({ id: ledgerEvents.id })
-              .from(ledgerEvents)
-              .where(and(eq(ledgerEvents.email, address), inArray(ledgerEvents.type, ["sent", "follow_up_sent"])))
-              .limit(1);
-            return rows.length > 0;
-          }),
+        // Decided in the result transaction, so nothing can fail between the paid match and its checkpoint.
+        inAgencyMail: async () => false,
         onMatch: (credits) => void (rec.matchCredits += credits),
       });
     } catch (e) {
@@ -421,10 +451,8 @@ export async function processCandidate(agencyId: string, candidateId: string, de
     if (dm.source === "web" && rec.matches === 0) {
       rec.log("web_contact", { url: dm.url }, { email: email.email, tier: email.tier, publishedOnSite: true });
     }
-    await withAgency(agencyId, async (tx) => {
-      await rec.flush(tx, ctx, candidateId);
-      await save(tx, { email });
-    });
+    await withAgency(agencyId, (tx) => save(tx, { email }));
+    await withAgency(agencyId, (tx) => rec.flush(tx, ctx, candidateId));
   }
 
   // Steps 8 and 9: contact checks and result, in one transaction.
@@ -436,6 +464,17 @@ export async function processCandidate(agencyId: string, candidateId: string, de
     const infos: InfoCode[] = [];
     const email = lookup.email;
     let contactId: string | null = null;
+
+    // T5: an unverified address on the company domain that the agency's own mail already used.
+    let tier: EmailTier = email ? lookup.tier : "T6";
+    if (email && tier === "T6") {
+      const used = await tx
+        .select({ id: ledgerEvents.id })
+        .from(ledgerEvents)
+        .where(and(eq(ledgerEvents.email, email), inArray(ledgerEvents.type, ["sent", "follow_up_sent"])))
+        .limit(1);
+      if (used.length > 0) tier = "T5";
+    }
 
     const suppressed = email ? await suppressionFor(tx, email) : null;
     if (suppressed) drops.push("suppressed");
@@ -457,6 +496,10 @@ export async function processCandidate(agencyId: string, candidateId: string, de
       contactId = row!.id;
     }
 
+    // The person is new only if neither their Apollo id nor the matched address was pitched for this MPC here.
+    const knownPerson = (dm.source === "apollo" && checks.sentPersonIds.includes(dm.personId)) || (email !== null && checks.sentEmails.includes(email));
+    const newDm = !knownPerson && (email !== null || dm.source === "apollo");
+
     const since = new Date(now.getTime() - settings.repeatWindowDays * DAY_MS);
     const last = email ? await lastContactAt(tx, email) : null;
     const activity = await companyActivity(tx, domain, since);
@@ -468,7 +511,7 @@ export async function processCandidate(agencyId: string, candidateId: string, de
       companyOnLargeFirmList: settings.largeFirmList.some((entry) => matchesCompany(entry, names, domain)),
       declinedEver: activity.declinedAt !== null,
       priorPitchesSameMpc: checks.priorPitches,
-      newPostingOrNewDecisionMaker: somethingNew,
+      newPostingOrNewDecisionMaker: newPosting || newDm,
     };
     const rep = repeatFlags(repeatInput);
     if (rep.drop) drops.push(rep.drop);
@@ -477,17 +520,16 @@ export async function processCandidate(agencyId: string, candidateId: string, de
     if (ctx.consentCount === 0) flags.push("no_consent");
     if (d.noRecruiters) flags.push("no_recruiters");
     if (mpc.yearsExperience === null || mpc.payTarget === null) flags.push("mpc_open_question");
-    const tier: EmailTier = email ? lookup.tier : "T6";
     if (tier === "T2" || tier === "T4" || tier === "T5") flags.push("weak_email_tier");
     if (tier === "T6") needs.push("no_verified_email");
 
     await log(
       tx,
       "contact_checks",
-      { email, tier, rawStatus: lookup.rawStatus, repeat: repeatInput, consent: ctx.consentCount > 0 },
+      { email, tier, rawStatus: lookup.rawStatus, knownPerson, repeat: repeatInput, consent: ctx.consentCount > 0 },
       { suppressed: suppressed !== null, drops, needs, flags, infos },
     );
-    return { contactId, outcome: { drops, needs, flags, infos } };
+    return { contactId, tier, outcome: { drops, needs, flags, infos } };
   });
 }
 
@@ -501,10 +543,9 @@ async function handleProviderError(
   infos: InfoCode[],
 ): Promise<"done" | "parked"> {
   const unauthorized = e instanceof ApolloError && e.kind === "unauthorized";
-  await withAgency(ctx.run.agencyId, async (tx) => {
-    await rec.flush(tx, ctx, candidateId);
-    if (unauthorized) await markApolloFailing(tx, FAILING_REASON);
-  });
+  // Marking the key failing commits on its own, so a failed audit write cannot undo it.
+  if (unauthorized) await withAgency(ctx.run.agencyId, (tx) => markApolloFailing(tx, FAILING_REASON));
+  await withAgency(ctx.run.agencyId, (tx) => rec.flush(tx, ctx, candidateId));
   if (!unauthorized) throw e;
   return finish({ needs: ["provider_failing"], infos });
 }
@@ -525,16 +566,18 @@ type FinishEnv = {
 async function finishCandidate(
   env: FinishEnv,
   early: Outcome,
-  contactStep?: (tx: Tx) => Promise<{ contactId: string | null; outcome: Outcome }>,
+  contactStep?: (tx: Tx) => Promise<{ contactId: string | null; tier: EmailTier; outcome: Outcome }>,
 ): Promise<"done"> {
   const { ctx, d, st, segments, domain, now, candidateId, log } = env;
   const agencyId = ctx.run.agencyId;
   await withAgency(agencyId, async (tx) => {
     let contactId: string | null = null;
+    let finalTier: EmailTier | null = null;
     let o: Outcome = early;
     if (contactStep) {
       const r = await contactStep(tx);
       contactId = r.contactId;
+      finalTier = r.tier;
       o = {
         ...early,
         drops: [...(early.drops ?? []), ...(r.outcome.drops ?? [])],
@@ -550,7 +593,7 @@ async function finishCandidate(
     const bucket: Bucket = classify({ drops, needs, flags });
 
     const dm = st.dm?.found ? st.dm : null;
-    const tier: EmailTier | null = st.email ? (st.email.email ? st.email.tier : "T6") : null;
+    const tier: EmailTier | null = finalTier ?? (st.email ? (st.email.email ? st.email.tier : "T6") : null);
     let score: Score | null = null;
     if (o.scored !== false) {
       const parts = {
@@ -595,12 +638,16 @@ async function finishCandidate(
       )[0]!.id;
     const sendable = bucket === "clean" || bucket === "flagged";
 
-    if (sendable && inserted.length > 0) {
+    // A sendable prospect keeps its reserved slot (or takes one if it had none, such as a preview);
+    // any other outcome gives a reserved slot back.
+    const delta = sendable && !st.reserved && inserted.length > 0 ? 1 : !sendable && st.reserved ? -1 : 0;
+    if (delta !== 0) {
       await tx
         .update(researchRunMpcs)
-        .set({ found: sql`${researchRunMpcs.found} + 1`, updatedAt: new Date() })
+        .set({ found: sql`greatest(${researchRunMpcs.found} + ${delta}, 0)`, updatedAt: new Date() })
         .where(eq(researchRunMpcs.id, ctx.runMpc.id));
     }
+    const finalState: State = { ...st, reserved: sendable && (st.reserved || inserted.length > 0) };
 
     const reject = drops.find((c) => UNIVERSE_REJECT_CODES.includes(c));
     for (const segment of segments) {
@@ -640,9 +687,33 @@ async function finishCandidate(
 
     await tx
       .update(researchCandidates)
-      .set({ status: "done", outcome: bucket, companyId, leasedUntil: null, updatedAt: new Date() })
+      .set({ status: "done", outcome: bucket, companyId, state: finalState, leasedUntil: null, updatedAt: new Date() })
       .where(eq(researchCandidates.id, candidateId));
     await log(tx, "result", { domain, kind: d.kind }, { prospectId, bucket, codes: values.codes, infos, score, emailTier: tier });
   });
   return "done";
+}
+
+/**
+ * Gives back the target slot a candidate reserved. The tick calls this when it gives up on a
+ * candidate (for example after its last failed attempt), so a dead candidate never holds a slot.
+ */
+export async function releaseReservation(agencyId: string, candidateId: string): Promise<void> {
+  await withAgency(agencyId, async (tx) => {
+    const [c] = await tx
+      .select({ state: researchCandidates.state, runMpcId: researchCandidates.runMpcId, status: researchCandidates.status })
+      .from(researchCandidates)
+      .where(eq(researchCandidates.id, candidateId))
+      .for("update");
+    const state = (c?.state as State | null) ?? {};
+    if (!c || !state.reserved || c.status === "done") return;
+    await tx
+      .update(researchRunMpcs)
+      .set({ found: sql`greatest(${researchRunMpcs.found} - 1, 0)`, updatedAt: new Date() })
+      .where(eq(researchRunMpcs.id, c.runMpcId));
+    await tx
+      .update(researchCandidates)
+      .set({ state: { ...state, reserved: false }, updatedAt: new Date() })
+      .where(eq(researchCandidates.id, candidateId));
+  });
 }

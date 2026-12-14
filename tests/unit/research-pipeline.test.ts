@@ -72,7 +72,7 @@ const match = (over: Partial<ApolloMatch> = {}): ApolloMatch => ({
 
 type FakeApollo = ApolloApi & { searches: unknown[]; matches: unknown[]; keys: string[] };
 
-function fakeApollo(opts: { people?: ApolloPerson[]; match?: ApolloMatch | null; searchThrows?: Error; matchThrows?: Error } = {}): FakeApollo {
+function fakeApollo(opts: { people?: ApolloPerson[]; match?: ApolloMatch | null; searchThrows?: Error; matchThrows?: Error; afterMatch?: () => Promise<void> } = {}): FakeApollo {
   const searches: unknown[] = [];
   const matches: unknown[] = [];
   const keys: string[] = [];
@@ -93,6 +93,7 @@ function fakeApollo(opts: { people?: ApolloPerson[]; match?: ApolloMatch | null;
       keys.push(k);
       matches.push(by);
       if (opts.matchThrows) throw opts.matchThrows;
+      await opts.afterMatch?.();
       return opts.match === undefined ? match() : opts.match;
     },
   };
@@ -203,6 +204,7 @@ async function addCandidate(ctx: Ctx, d: DiscoveredCompany): Promise<string> {
         domain: d.domain,
         kind: d.kind,
         discovered: d,
+        leasedUntil: new Date(NOW.getTime() + 60_000),
       })
       .returning();
     return row.id;
@@ -287,6 +289,14 @@ describe("processCandidate", () => {
     { name: "recruiting firm", code: "recruiting_firm", d: { isRecruitingFirm: true } },
     { name: "existing client", code: "existing_client", seed: () => seedCompany("Example Legal LLP", DOMAIN, { isClient: true }) },
     { name: "location", code: "location", d: { locationMatch: "outside" } },
+    {
+      name: "rejected before in a segment (speculative)",
+      code: "rejected_before",
+      seed: async () => {
+        const companyId = await seedCompany("Example Legal LLP", DOMAIN);
+        await owner((tx) => tx.insert(firmUniverse).values({ agencyId: a.id, segment: "litigation|phoenix az", companyId, status: "rejected", reason: "location" }));
+      },
+    },
     {
       name: "license region",
       code: "license_region",
@@ -430,6 +440,7 @@ describe("processCandidate", () => {
     expect(await processCandidate(a.id, id, deps(apollo))).toBe("parked");
     const { candidate } = await prospectFor(id);
     expect(candidate.status).toBe("parked");
+    expect(candidate.leasedUntil).toBeNull();
     expect(calls(apollo)).toBe(0);
     expect(await owner((tx) => tx.select().from(prospects))).toHaveLength(0);
   });
@@ -611,5 +622,139 @@ describe("processCandidate", () => {
     const n = calls(apollo);
     expect(await processCandidate(a.id, id, deps(apollo))).toBe("done");
     expect(calls(apollo)).toBe(n);
+  });
+
+  async function priorSend(ctx: Ctx, opts: { personId: string | null; mpc?: boolean; at?: Date }) {
+    const companyId = await seedCompany("Example Legal LLP", DOMAIN);
+    await owner(async (tx) => {
+      const [c] = await tx.insert(contacts).values({ agencyId: a.id, email: `pat@${DOMAIN}`, companyId, apolloPersonId: opts.personId }).returning();
+      await tx.insert(ledgerEvents).values({
+        agencyId: a.id,
+        type: "sent",
+        email: `pat@${DOMAIN}`,
+        domain: DOMAIN,
+        companyId,
+        contactId: c.id,
+        mpcId: opts.mpc === false ? null : ctx.mpcId,
+        occurredAt: opts.at ?? new Date("2026-06-01T15:00:00Z"),
+        source: "gmail",
+        dedupeKey: `sent:prior:${opts.personId}`,
+      });
+    });
+  }
+
+  test("a prior pitch imported without a person id is dropped once the match shows the same email", async () => {
+    const ctx = await setup();
+    await priorSend(ctx, { personId: null });
+    const apollo = fakeApollo();
+    const id = await addCandidate(ctx, discovered());
+    await processCandidate(a.id, id, deps(apollo));
+    const { prospect } = await prospectFor(id);
+    expect(prospect.bucket).toBe("drop");
+    expect(prospect.codes).toContain("already_pitched_for_mpc");
+    expect(apollo.matches).toHaveLength(1);
+    const [rm] = await owner((tx) => tx.select().from(researchRunMpcs).where(eq(researchRunMpcs.id, ctx.runMpcId)));
+    expect(rm.found).toBe(0);
+  });
+
+  test("a web decision maker with no email after a prior pitch goes to needs research without a paid match", async () => {
+    const ctx = await setup();
+    await priorSend(ctx, { personId: "p9" });
+    const apollo = fakeApollo({ people: [] });
+    const web = fakeGenerate({
+      found: true,
+      name: "Pat Example",
+      title: "Managing Partner",
+      url: `https://${DOMAIN}/team`,
+      quote: "Pat Example leads the Phoenix litigation group.",
+      rule: "most_senior",
+      whyPerson: "Leads the Phoenix office.",
+    });
+    const id = await addCandidate(ctx, discovered());
+    await processCandidate(a.id, id, deps(apollo, { generate: web }));
+    const { prospect } = await prospectFor(id);
+    expect(prospect.bucket).toBe("needs_research");
+    expect(prospect.codes).toContain("no_verified_email");
+    expect(apollo.matches).toHaveLength(0);
+  });
+
+  test("an agency-mail address is T5, and a failing agency-mail read after the match repeats no match", async () => {
+    const ctx = await setup();
+    await priorSend(ctx, { personId: null, mpc: false, at: new Date("2026-01-05T15:00:00Z") });
+    // The agency-mail (T5) read fails once, right after the paid match returns.
+    let broken = false;
+    const apollo = fakeApollo({
+      match: match({ emailStatus: "unavailable" }),
+      afterMatch: async () => {
+        if (broken) return;
+        broken = true;
+        await owner((tx) => tx.execute(sql`revoke select on ledger_events from rge_app`));
+      },
+    });
+    const id = await addCandidate(ctx, discovered());
+    await expect(processCandidate(a.id, id, deps(apollo))).rejects.toThrow();
+    await owner((tx) => tx.execute(sql`grant select on ledger_events to rge_app`));
+    await processCandidate(a.id, id, deps(apollo));
+    expect(apollo.matches).toHaveLength(1);
+    const { prospect } = await prospectFor(id);
+    expect(prospect.emailTier).toBe("T5");
+    expect(prospect.bucket).toBe("flagged");
+    expect(prospect.codes).toContain("weak_email_tier");
+  });
+
+  test("a failed audit write after the match does not lose the match checkpoint", async () => {
+    const ctx = await setup();
+    const apollo = fakeApollo();
+    const id = await addCandidate(ctx, discovered());
+    await owner(async (tx) => {
+      await tx.execute(
+        sql`create function crash_log() returns trigger language plpgsql as $$ begin if new.step = 'apollo_match' then raise exception 'log down'; end if; return new; end $$`,
+      );
+      await tx.execute(sql`create trigger crash_log before insert on research_log for each row execute function crash_log()`);
+    });
+    await expect(processCandidate(a.id, id, deps(apollo))).rejects.toThrow();
+    await owner((tx) => tx.execute(sql`drop trigger crash_log on research_log`));
+    expect(await processCandidate(a.id, id, deps(apollo))).toBe("done");
+    expect(apollo.matches).toHaveLength(1);
+    expect(apollo.searches).toHaveLength(1);
+  });
+
+  test("two concurrent candidates with one slot left make exactly one paid match", async () => {
+    const ctx = await setup({ runMpc: { target: 1 } });
+    const apollo = fakeApollo();
+    const one = await addCandidate(ctx, discovered());
+    const two = await addCandidate(ctx, discovered({ name: "Second Example", domain: "second.example.net" }));
+    const results = await Promise.all([processCandidate(a.id, one, deps(apollo)), processCandidate(a.id, two, deps(apollo))]);
+    expect(results.sort()).toEqual(["done", "parked"]);
+    expect(apollo.matches).toHaveLength(1);
+    const [rm] = await owner((tx) => tx.select().from(researchRunMpcs).where(eq(researchRunMpcs.id, ctx.runMpcId)));
+    expect(rm.found).toBe(1);
+  });
+
+  test("a candidate that ends without a sendable prospect gives its slot back", async () => {
+    const ctx = await setup({ runMpc: { target: 1 } });
+    const apollo = fakeApollo({ people: [] });
+    const id = await addCandidate(ctx, discovered());
+    await processCandidate(a.id, id, deps(apollo, { generate: fakeGenerate({ found: false }) }));
+    const { prospect } = await prospectFor(id);
+    expect(prospect.codes).toContain("no_decision_maker");
+    const [rm] = await owner((tx) => tx.select().from(researchRunMpcs).where(eq(researchRunMpcs.id, ctx.runMpcId)));
+    expect(rm.found).toBe(0);
+  });
+
+  test("a candidate without whyCompany fails loudly and is logged", async () => {
+    const ctx = await setup();
+    const apollo = fakeApollo();
+    const id = await addCandidate(ctx, discovered({ whyCompany: "  " }));
+    await expect(processCandidate(a.id, id, deps(apollo))).rejects.toThrow(/whyCompany/);
+    await owner(async (tx) => {
+      const [c] = await tx.select().from(researchCandidates).where(eq(researchCandidates.id, id));
+      expect(c.status).toBe("failed");
+      expect(c.leasedUntil).toBeNull();
+      const logs = await tx.select().from(researchLog).where(eq(researchLog.candidateId, id));
+      expect(logs.some((l) => l.error?.includes("whyCompany"))).toBe(true);
+      expect(await tx.select().from(prospects)).toHaveLength(0);
+    });
+    expect(calls(apollo)).toBe(0);
   });
 });
