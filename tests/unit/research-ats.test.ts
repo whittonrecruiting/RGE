@@ -79,7 +79,7 @@ describe("detectAts", () => {
 
 describe("checkPosting", () => {
   const ghUrl = "https://boards.greenhouse.io/examplelaw/jobs/4001001";
-  const ghApi = "https://boards-api.greenhouse.io/v1/boards/examplelaw/jobs";
+  const ghApi = "https://boards-api.greenhouse.io/v1/boards/examplelaw/jobs/4001001";
 
   test("greenhouse job present on the board is live with dates", async () => {
     const r = await checkPosting(
@@ -90,6 +90,23 @@ describe("checkPosting", () => {
     expect(r.job?.id).toBe("4001001");
     expect(r.job?.firstPublishedAt?.toISOString()).toBe("2026-10-20T19:00:00.000Z");
     expect(r.job?.updatedAt?.toISOString()).toBe("2026-11-30T13:30:00.000Z");
+  });
+
+  test("greenhouse 404 is confirmed not live and is not a failed check", async () => {
+    const r = await checkPosting(
+      { url: ghUrl, title: "T", companyDomain: "examplelaw.example.com" },
+      { fetchImpl: fakeFetch({}), now: NOW },
+    );
+    expect(r).toMatchObject({ source: "greenhouse", live: false, confirmed: false, job: null });
+    expect(r.checkFailed).toBeUndefined();
+  });
+
+  test("a 503 sets checkFailed", async () => {
+    const r = await checkPosting(
+      { url: ghUrl, title: "T", companyDomain: "examplelaw.example.com" },
+      { fetchImpl: fakeFetch({ [ghApi]: () => new Response("x", { status: 503 }) }), now: NOW },
+    );
+    expect(r).toMatchObject({ live: false, confirmed: false, checkFailed: true });
   });
 
   test("lever job missing from the board is not live", async () => {
@@ -122,7 +139,32 @@ describe("checkPosting", () => {
     );
     expect(r).toMatchObject({ source: "ashby", live: true, confirmed: true });
     expect(r.job).toMatchObject({ salaryMin: 180000, salaryMax: 220000 });
-    expect(r.job?.firstPublishedAt?.toISOString()).toBe("2026-11-02T14:00:00.000Z");
+    expect(r.job?.firstPublishedAt).toBeNull();
+    expect(r.job?.updatedAt?.toISOString()).toBe("2026-11-02T14:00:00.000Z");
+  });
+
+  test("ashby without a job id matches on the jobUrl tail and rounds salary", async () => {
+    const board = {
+      jobs: [
+        {
+          title: "Controller",
+          jobUrl: "https://jobs.ashbyhq.com/examplefin/abc-123?src=x",
+          publishedAt: "2026-11-02T14:00:00.000+00:00",
+          compensation: { summaryComponents: [{ compensationType: "Salary", interval: "1 YEAR", minValue: 150000.4, maxValue: 180000.6 }] },
+        },
+      ],
+    };
+    const r = await checkPosting(
+      { url: "https://jobs.ashbyhq.com/examplefin/abc-123", title: null, companyDomain: "examplefin.example.com" },
+      {
+        fetchImpl: fakeFetch({
+          "https://api.ashbyhq.com/posting-api/job-board/examplefin?includeCompensation=true": json(board),
+        }),
+        now: NOW,
+      },
+    );
+    expect(r.live).toBe(true);
+    expect(r.job).toMatchObject({ id: "abc-123", salaryMin: 150000, salaryMax: 180001 });
   });
 
   test("workday posts the title search and matches the job by id", async () => {
@@ -155,6 +197,22 @@ describe("checkPosting", () => {
       { fetchImpl: fakeFetch({}), now: NOW },
     );
     expect(gone).toMatchObject({ source: "company_site", live: false, confirmed: false });
+  });
+
+  test("a company-site redirect to another path is unconfirmed", async () => {
+    const url = "https://www.examplefirm.example.com/careers/associate";
+    for (const status of [301, 302]) {
+      const r = await checkPosting(
+        { url, title: "Associate", companyDomain: "examplefirm.example.com" },
+        {
+          fetchImpl: fakeFetch({
+            [url]: () => new Response(null, { status, headers: { location: "https://www.examplefirm.example.com/careers" } }),
+          }),
+          now: NOW,
+        },
+      );
+      expect(r).toMatchObject({ source: "company_site", live: false, confirmed: false });
+    }
   });
 
   test("aggregator urls are never confirmed", async () => {
@@ -241,6 +299,26 @@ describe("upsertPosting", () => {
       expect(rows[0]!.firstPublishedAt?.toISOString()).toBe("2026-10-20T19:00:00.000Z");
       expect(rows[0]!.live).toBe(true);
       expect(rows[0]!.lastSeenLiveAt).not.toBeNull();
+    });
+  });
+
+  test("a failed check keeps the stored live value and title", async () => {
+    const { agencyId, companyId } = await setup();
+    const first = await withAgency(agencyId, (tx) => upsertPosting(tx, agencyId, companyId, checked()));
+    await withAgency(agencyId, (tx) =>
+      upsertPosting(tx, agencyId, companyId, {
+        ...checked(),
+        title: "Caller Title",
+        live: false,
+        confirmed: false,
+        job: null,
+        checkFailed: true,
+      }),
+    );
+    await withAgency(agencyId, async (tx) => {
+      const [row] = await tx.select().from(postings).where(eq(postings.id, first.postingId));
+      expect(row!.live).toBe(true);
+      expect(row!.title).toBe("Senior Litigation Associate");
     });
   });
 

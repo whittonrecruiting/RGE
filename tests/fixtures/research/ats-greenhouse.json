@@ -1,7 +1,7 @@
 {
-  "jobs": [
-    { "id": 4001001, "title": "Senior Litigation Associate", "absolute_url": "https://boards.greenhouse.io/examplelaw/jobs/4001001", "first_published": "2026-10-20T15:00:00-04:00", "updated_at": "2026-11-30T09:30:00-04:00" },
-    { "id": 4001002, "title": "Office Manager", "absolute_url": "https://boards.greenhouse.io/examplelaw/jobs/4001002", "first_published": "2026-09-01T12:00:00-04:00", "updated_at": "2026-09-02T12:00:00-04:00" }
-  ],
-  "meta": { "total": 2 }
+  "id": 4001001,
+  "title": "Senior Litigation Associate",
+  "absolute_url": "https://boards.greenhouse.io/examplelaw/jobs/4001001",
+  "first_published": "2026-10-20T15:00:00-04:00",
+  "updated_at": "2026-11-30T09:30:00-04:00"
 }

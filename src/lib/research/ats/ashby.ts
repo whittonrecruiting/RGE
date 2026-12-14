@@ -5,6 +5,9 @@ import { num, obj, requestJson, str, toDate, type AtsJob, type AtsRef, type Fetc
  * Each job has id, title, jobUrl, publishedAt (ISO 8601) and compensation.summaryComponents, a list of
  * {compensationType, interval, minValue, maxValue}. The "Salary" component with a yearly interval
  * ("1 YEAR") gives salary min and max. Bonus, equity and hourly components are ignored.
+ * publishedAt is documented as the time the job was LAST published, so it maps to updatedAt and
+ * firstPublishedAt stays null. The sample does not document jobs[].id, so when it is missing the id is
+ * the trailing segment of jobUrl.
  */
 export async function fetchBoard(ref: AtsRef, fetchImpl: FetchImpl = fetch): Promise<AtsJob[]> {
   const raw = await requestJson(
@@ -17,7 +20,8 @@ export async function fetchBoard(ref: AtsRef, fetchImpl: FetchImpl = fetch): Pro
   const out: AtsJob[] = [];
   for (const item of list) {
     const j = obj(item);
-    const id = str(j?.id);
+    const jobUrl = str(j?.jobUrl);
+    const id = str(j?.id) ?? (jobUrl ? (jobUrl.split(/[?#]/)[0]!.split("/").filter(Boolean).pop() ?? null) : null);
     const title = str(j?.title);
     if (!j || !id || !title) continue;
     let salaryMin: number | null = null;
@@ -28,17 +32,19 @@ export async function fetchBoard(ref: AtsRef, fetchImpl: FetchImpl = fetch): Pro
         const comp = obj(c);
         if (str(comp?.compensationType)?.toLowerCase() !== "salary") continue;
         if (!/year/i.test(str(comp?.interval) ?? "")) continue;
-        salaryMin = num(comp?.minValue);
-        salaryMax = num(comp?.maxValue);
+        const lo = num(comp?.minValue);
+        const hi = num(comp?.maxValue);
+        salaryMin = lo === null ? null : Math.round(lo);
+        salaryMax = hi === null ? null : Math.round(hi);
         break;
       }
     }
     out.push({
       id,
       title,
-      url: str(j.jobUrl) ?? "",
-      firstPublishedAt: toDate(j.publishedAt),
-      updatedAt: toDate(j.updatedAt),
+      url: jobUrl ?? "",
+      firstPublishedAt: null,
+      updatedAt: toDate(j.publishedAt) ?? toDate(j.updatedAt),
       salaryMin,
       salaryMax,
     });

@@ -26,9 +26,12 @@ export const ATS_TIMEOUT_MS = 15_000;
 
 /** A failed board request. The message carries the ATS and HTTP status only. */
 export class AtsError extends Error {
-  constructor(message: string) {
+  /** HTTP status, or 0 for network and parse failures. */
+  readonly status: number;
+  constructor(message: string, status = 0) {
     super(message);
     this.name = "AtsError";
+    this.status = status;
   }
 }
 
@@ -70,7 +73,7 @@ export async function requestJson(
     } catch {
       // The body is discarded either way.
     }
-    throw new AtsError(`${ats} board request failed: HTTP ${res.status}`);
+    throw new AtsError(`${ats} board request failed: HTTP ${res.status}`, res.status);
   }
   try {
     return await res.json();

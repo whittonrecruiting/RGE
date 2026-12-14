@@ -25,6 +25,7 @@ export async function fetchBoard(
   ref: AtsRef,
   fetchImpl: FetchImpl = fetch,
   searchText = "",
+  now: Date = new Date(),
 ): Promise<AtsJob[]> {
   if (!ref.host || !ref.site) return [];
   const raw = await requestJson(
@@ -35,7 +36,6 @@ export async function fetchBoard(
   );
   const list = obj(raw)?.jobPostings;
   if (!Array.isArray(list)) return [];
-  const now = new Date();
   const out: AtsJob[] = [];
   for (const item of list) {
     const j = obj(item);
