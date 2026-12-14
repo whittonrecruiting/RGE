@@ -215,6 +215,17 @@ describe("checkPosting", () => {
     }
   });
 
+  test("a company-site 503 or 429 sets checkFailed, a 404 or 410 does not", async () => {
+    const url = "https://www.examplefirm.example.com/careers/associate";
+    const run = (status: number) =>
+      checkPosting(
+        { url, title: "Associate", companyDomain: "examplefirm.example.com" },
+        { fetchImpl: fakeFetch({ [url]: () => new Response("x", { status }) }), now: NOW },
+      );
+    for (const s of [503, 429]) expect(await run(s)).toMatchObject({ live: false, confirmed: false, checkFailed: true });
+    for (const s of [404, 410, 403]) expect((await run(s)).checkFailed).toBeUndefined();
+  });
+
   test("aggregator urls are never confirmed", async () => {
     const calls: Call[] = [];
     const r = await checkPosting(
@@ -319,6 +330,25 @@ describe("upsertPosting", () => {
       const [row] = await tx.select().from(postings).where(eq(postings.id, first.postingId));
       expect(row!.live).toBe(true);
       expect(row!.title).toBe("Senior Litigation Associate");
+    });
+  });
+
+  test("a company-site 503 keeps the stored live value", async () => {
+    const { agencyId, companyId } = await setup();
+    const url = "https://www.examplefirm.example.com/careers/associate";
+    const live = await checkPosting(
+      { url, title: "Associate", companyDomain: "examplefirm.example.com" },
+      { fetchImpl: fakeFetch({ [url]: () => new Response("ok", { status: 200 }) }), now: NOW },
+    );
+    const first = await withAgency(agencyId, (tx) => upsertPosting(tx, agencyId, companyId, live));
+    const down = await checkPosting(
+      { url, title: "Associate", companyDomain: "examplefirm.example.com" },
+      { fetchImpl: fakeFetch({ [url]: () => new Response("x", { status: 503 }) }), now: NOW },
+    );
+    await withAgency(agencyId, (tx) => upsertPosting(tx, agencyId, companyId, down));
+    await withAgency(agencyId, async (tx) => {
+      const [row] = await tx.select().from(postings).where(eq(postings.id, first.postingId));
+      expect(row!.live).toBe(true);
     });
   });
 

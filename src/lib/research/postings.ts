@@ -3,7 +3,7 @@ import type { Tx } from "@/db/client";
 import { postings } from "@/db/schema";
 import { fetchBoard as fetchAshby } from "./ats/ashby";
 import { detectAts } from "./ats/detect";
-import { fetchBoard as fetchGreenhouseList, fetchJob as fetchGreenhouseJob } from "./ats/greenhouse";
+import { fetchJob as fetchGreenhouseJob } from "./ats/greenhouse";
 import { fetchBoard as fetchLever } from "./ats/lever";
 import { ATS_TIMEOUT_MS, type AtsJob, type AtsRef } from "./ats/types";
 import { fetchBoard as fetchWorkday } from "./ats/workday";
@@ -43,14 +43,15 @@ async function fetchAtsBoard(
   now: Date,
 ): Promise<AtsJob[]> {
   switch (ref.ats) {
-    case "greenhouse":
-      return fetchGreenhouseList(ref, fetchImpl);
     case "lever":
       return fetchLever(ref, fetchImpl);
     case "ashby":
       return fetchAshby(ref, fetchImpl);
     case "workday":
       return fetchWorkday(ref, fetchImpl, title ?? ref.jobId ?? "", now);
+    default:
+      // Greenhouse is checked per job in checkPosting.
+      return [];
   }
 }
 
@@ -95,7 +96,18 @@ export async function checkPosting(
         // The body is not needed.
       }
       const ok = res.status === 200;
-      return { url, title, source: "company_site", live: ok, job: null, confirmed: ok };
+      // 5xx and 429 say nothing about the posting. Only 404 and 410 mean it is gone.
+      // Other statuses (redirects, other 4xx) are simply unconfirmed.
+      const failed = res.status >= 500 || res.status === 429;
+      return {
+        url,
+        title,
+        source: "company_site",
+        live: ok,
+        job: null,
+        confirmed: ok,
+        ...(failed ? { checkFailed: true } : {}),
+      };
     }
   } catch {
     const ref = detectAts(url);

@@ -38,20 +38,3 @@ export async function fetchJob(ref: AtsRef, fetchImpl: FetchImpl = fetch): Promi
     throw e;
   }
 }
-
-/** Greenhouse list: GET /v1/boards/{board}/jobs. No first_published here, so dates are only updated_at. */
-export async function fetchBoard(ref: AtsRef, fetchImpl: FetchImpl = fetch): Promise<AtsJob[]> {
-  const raw = await requestJson(
-    "greenhouse",
-    fetchImpl,
-    `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(ref.board)}/jobs`,
-  );
-  const list = obj(raw)?.jobs;
-  if (!Array.isArray(list)) return [];
-  const out: AtsJob[] = [];
-  for (const item of list) {
-    const job = toJob(obj(item));
-    if (job) out.push({ ...job, firstPublishedAt: null });
-  }
-  return out;
-}
