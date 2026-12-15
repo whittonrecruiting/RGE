@@ -3,7 +3,7 @@ import { agencySettings, companies, contacts, drafts, mpcs, prospects, researchR
 import { withAgency } from "@/db/with-agency";
 import type { GenerateFn } from "@/lib/ai/models";
 import type { DraftOutcome } from "@/lib/drafting/draft-prospect";
-import { DRAFT_FAILED, DRAFT_MAX_ATTEMPTS, draftingBlocked, runDraftingTick } from "@/lib/drafting/tick";
+import { DRAFT_FAILED, DRAFT_MAX_ATTEMPTS, DRAFT_MIN_MS, draftingBlocked, runDraftingTick } from "@/lib/drafting/tick";
 import { DEFAULT_SETTINGS } from "@/lib/settings-defaults";
 import { asOwner, createTestDb, seedAgencies, type SeededAgency, type TestDb } from "../helpers/test-db";
 
@@ -200,12 +200,49 @@ describe("runDraftingTick", () => {
     warn.mockRestore();
   });
 
-  test("a held or approved outcome leaves the row alone", async () => {
+  test("a held outcome leaves the backoff alone (the attempt was counted at claim)", async () => {
     await setSettings(a.id, { postalAddress: "100 Example Way, Phoenix, AZ 85001" });
     const daily = await runFor(a.id, "daily");
     await prospect(a, daily);
     await runDraftingTick(FAR(), { generate, now: () => NOW, draftProspect: stub("held") });
     const [d] = await allDrafts();
-    expect(d).toMatchObject({ attempts: 0, nextAttemptAt: null });
+    expect(d).toMatchObject({ attempts: 1, nextAttemptAt: null });
+  });
+
+  test("a queued draft past its attempts with an expired lease is held without a model call", async () => {
+    await setSettings(a.id, { postalAddress: "100 Example Way, Phoenix, AZ 85001" });
+    const daily = await runFor(a.id, "daily");
+    const p = await prospect(a, daily);
+    await asOwner(db, (tx) =>
+      tx.insert(drafts).values({
+        agencyId: a.id,
+        prospectId: p.prospectId,
+        mpcId: p.mpcId,
+        ownerUserId: a.recruiterId,
+        companyId: p.companyId,
+        contactId: p.contactId,
+        kind: "speculative",
+        runDate: "2026-12-14",
+        attempts: DRAFT_MAX_ATTEMPTS,
+        leasedUntil: new Date(NOW.getTime() - 3_600_000),
+      }),
+    );
+    const draftProspect = stub("pending");
+    await runDraftingTick(FAR(), { generate, now: () => NOW, draftProspect });
+    expect(draftProspect).not.toHaveBeenCalled();
+    const [d] = await allDrafts();
+    expect(d).toMatchObject({ status: "held", heldReason: DRAFT_FAILED, leasedUntil: null });
+  });
+
+  test("no draft is claimed with less than the minimum time left before the deadline", async () => {
+    await setSettings(a.id, { postalAddress: "100 Example Way, Phoenix, AZ 85001" });
+    const daily = await runFor(a.id, "daily");
+    await prospect(a, daily);
+    const draftProspect = stub("pending");
+    const r = await runDraftingTick(Date.now() + DRAFT_MIN_MS - 5_000, { generate, now: () => NOW, draftProspect });
+    expect(r).toEqual({ agencies: 1, drafted: 0 });
+    expect(draftProspect).not.toHaveBeenCalled();
+    const ok = await runDraftingTick(FAR(), { generate, now: () => NOW, draftProspect });
+    expect(ok.drafted).toBe(1);
   });
 });

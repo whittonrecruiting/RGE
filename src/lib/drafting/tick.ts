@@ -69,34 +69,48 @@ async function claim(agencyId: string, now: Date) {
     if (!picked) return null;
     const [row] = await tx
       .update(drafts)
-      .set({ leasedUntil: sql`now() + ${DRAFT_LEASE_MS} * interval '1 millisecond'`, updatedAt: new Date() })
+      .set({
+        leasedUntil: sql`now() + ${DRAFT_LEASE_MS} * interval '1 millisecond'`,
+        attempts: sql`${drafts.attempts} + 1`,
+        updatedAt: new Date(),
+      })
       .where(eq(drafts.id, picked.id))
-      .returning({ id: drafts.id });
+      .returning({ id: drafts.id, attempts: drafts.attempts });
     return row ?? null;
   });
 }
 
-/** A retry: one more attempt, or a hold once the attempts are used. Only while the draft is queued. */
-async function retryLater(agencyId: string, draftId: string, now: Date): Promise<void> {
-  await withAgency(agencyId, async (tx) => {
-    const [row] = await tx
-      .update(drafts)
-      .set({ attempts: sql`${drafts.attempts} + 1`, leasedUntil: null, nextAttemptAt: new Date(now.getTime() + DRAFT_RETRY_MS), updatedAt: new Date() })
-      .where(and(eq(drafts.id, draftId), eq(drafts.status, "queued")))
-      .returning({ attempts: drafts.attempts });
-    if (!row || row.attempts < DRAFT_MAX_ATTEMPTS) return;
-    await tx
+async function holdFailed(agencyId: string, draftId: string): Promise<void> {
+  await withAgency(agencyId, (tx) =>
+    tx
       .update(drafts)
       .set({ status: "held", heldReason: DRAFT_FAILED, nextAttemptAt: null, leasedUntil: null, updatedAt: new Date() })
-      .where(and(eq(drafts.id, draftId), eq(drafts.status, "queued")));
-  });
+      .where(and(eq(drafts.id, draftId), eq(drafts.status, "queued"))),
+  );
 }
 
+/** A retry: the attempt was counted at claim; hold when they are used up, else back off. Only while queued. */
+async function retryLater(agencyId: string, draftId: string, attempts: number, now: Date): Promise<void> {
+  if (attempts >= DRAFT_MAX_ATTEMPTS) return holdFailed(agencyId, draftId);
+  await withAgency(agencyId, (tx) =>
+    tx
+      .update(drafts)
+      .set({ leasedUntil: null, nextAttemptAt: new Date(now.getTime() + DRAFT_RETRY_MS), updatedAt: new Date() })
+      .where(and(eq(drafts.id, draftId), eq(drafts.status, "queued"))),
+  );
+}
+
+/** No progress (a setting, a pause, the cost ceiling): the attempt is given back and the draft looked at later. */
 async function waitLater(agencyId: string, draftId: string, now: Date): Promise<void> {
   await withAgency(agencyId, (tx) =>
     tx
       .update(drafts)
-      .set({ leasedUntil: null, nextAttemptAt: new Date(now.getTime() + DRAFT_WAIT_MS), updatedAt: new Date() })
+      .set({
+        leasedUntil: null,
+        attempts: sql`greatest(${drafts.attempts} - 1, 0)`,
+        nextAttemptAt: new Date(now.getTime() + DRAFT_WAIT_MS),
+        updatedAt: new Date(),
+      })
       .where(and(eq(drafts.id, draftId), eq(drafts.status, "queued"))),
   );
 }
@@ -104,18 +118,23 @@ async function waitLater(agencyId: string, draftId: string, now: Date): Promise<
 type Resolved = { generate: GenerateFn; now: () => Date; draftProspect: typeof realDraftProspect };
 
 /** Works one claimed draft. Returns true when it produced a draft (pending, approved or held). */
-async function work(agencyId: string, draftId: string, deps: Resolved): Promise<boolean> {
+async function work(agencyId: string, draftId: string, attempts: number, deps: Resolved): Promise<boolean> {
   const now = deps.now();
+  // The lease ran out more times than allowed without the work finishing (the tick died each time).
+  if (attempts > DRAFT_MAX_ATTEMPTS) {
+    await holdFailed(agencyId, draftId);
+    return false;
+  }
   try {
     const outcome = await deps.draftProspect(agencyId, draftId, { generate: deps.generate, now: deps.now });
     if (outcome === "waiting") await waitLater(agencyId, draftId, now);
-    else if (outcome === "retry") await retryLater(agencyId, draftId, now);
+    else if (outcome === "retry") await retryLater(agencyId, draftId, attempts, now);
     return outcome === "pending" || outcome === "approved" || outcome === "held";
   } catch (e) {
     // The class name only: an error message could carry data.
     console.warn("Drafting failed:", e instanceof Error ? e.constructor.name : "unknown");
     try {
-      await retryLater(agencyId, draftId, now);
+      await retryLater(agencyId, draftId, attempts, now);
     } catch {
       // The lease expires and the draft is picked up again.
     }
@@ -134,7 +153,7 @@ async function workAgency(agencyId: string, deps: Resolved, sliceEnd: number, de
         const c = await claim(agencyId, deps.now());
         if (c) {
           did = true;
-          if (await work(agencyId, c.id, deps)) drafted++;
+          if (await work(agencyId, c.id, c.attempts, deps)) drafted++;
         }
       } finally {
         busy--;
@@ -171,8 +190,8 @@ export async function runDraftingTick(deadline: number, deps: DraftingDeps = {})
       if (draftingBlocked(settings) !== null) continue;
       await enqueue(agency.id);
       drafted += await workAgency(agency.id, resolved, sliceEnd, deadline);
-    } catch {
-      console.warn("Drafting tick failed for one agency");
+    } catch (e) {
+      console.warn("Drafting tick failed for one agency:", e instanceof Error ? e.constructor.name : "unknown");
     }
   }
   return { agencies: n, drafted };
