@@ -38,7 +38,7 @@ export function fillTemplate(template: string, v: FillValues): { ok: true; body:
 const SUBJECT_CAP = 80;
 
 function finishSubject(title: string): string {
-  const t = title.slice(0, SUBJECT_CAP).trimEnd();
+  const t = Array.from(title).slice(0, SUBJECT_CAP).join("").replace(/[?\s]+$/, "");
   return `${t}?`;
 }
 
@@ -68,7 +68,7 @@ export function speculativeSubject(headlineRole: string): string {
 
 /** The first token of a name when it is 1 to 30 letters, apostrophes or hyphens; otherwise null. */
 export function firstNameOf(name: string | null): string | null {
-  const token = (name ?? "").trim().split(/\s+/)[0] ?? "";
+  const token = (name ?? "").normalize("NFC").trim().split(/\s+/)[0] ?? "";
   if (!/^[\p{L}'\u2019-]{1,30}$/u.test(token) || !/\p{L}/u.test(token)) return null;
   return token;
 }
@@ -89,6 +89,7 @@ export function renderDraft(input: RenderDraftInput): { ok: true; content: Draft
   const filled = fillTemplate(input.template, input);
   if (!filled.ok) return filled;
   const subject = input.kind === "advertised" ? advertisedSubject(input.subjectSource) : speculativeSubject(input.subjectSource);
+  if (subject === "?") return { ok: false, error: "No subject: the role title is empty." };
   return {
     ok: true,
     content: {

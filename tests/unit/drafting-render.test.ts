@@ -60,6 +60,15 @@ describe("subjects", () => {
     const s = advertisedSubject("A".repeat(120));
     expect(s).toBe(`${"A".repeat(80)}?`);
   });
+  test("a question mark at the cut never doubles", () => {
+    expect(advertisedSubject(`${"A".repeat(79)}?${"B".repeat(10)}`)).toBe(`${"A".repeat(79)}?`);
+    expect(speculativeSubject(`${"A".repeat(78)} ?${"B".repeat(10)}`)).toBe(`${"A".repeat(78)}?`);
+  });
+  test("the cap never splits a surrogate pair", () => {
+    const s = advertisedSubject("\u{1F600}".repeat(100));
+    expect(Array.from(s)).toHaveLength(81);
+    expect(s).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
   test("speculativeSubject uses the role type and ends with one ?", () => {
     expect(speculativeSubject("Senior litigation associate")).toBe("Senior litigation associate?");
     expect(speculativeSubject(" Senior   litigation associate?? ")).toBe("Senior litigation associate?");
@@ -75,6 +84,7 @@ describe("firstNameOf", () => {
     expect(firstNameOf("Mary-Anne Smith")).toBe("Mary-Anne");
     expect(firstNameOf("O'Neil Lee")).toBe("O'Neil");
     expect(firstNameOf("A".repeat(31))).toBeNull();
+    expect(firstNameOf("Jose\u0301 Diaz")).toBe("Jos\u00e9");
   });
 });
 
@@ -96,6 +106,12 @@ describe("renderDraft", () => {
     expect(a.ok && a.content.body).not.toContain("Reply stop.");
     const s = renderDraft({ ...input, kind: "speculative", subjectSource: "Senior litigation associate" });
     expect(s.ok && s.content.subject).toBe("Senior litigation associate?");
+  });
+  test("an empty or all-parenthetical title is an error, not a subject of ?", () => {
+    const err = { ok: false, error: "No subject: the role title is empty." };
+    expect(renderDraft({ ...input, subjectSource: "(Req 12)" })).toEqual(err);
+    expect(renderDraft({ ...input, subjectSource: "  " })).toEqual(err);
+    expect(renderDraft({ ...input, kind: "speculative", subjectSource: "" })).toEqual(err);
   });
   test("a bad template is an error", () => {
     expect(renderDraft({ ...input, template: "none" }).ok).toBe(false);
@@ -119,6 +135,9 @@ describe("emailHtml", () => {
     expect(html).toContain("a &lt;b&gt; &amp; c<br>next");
     expect(html.indexOf(c.signatureHtml!)).toBeLessThan(html.indexOf(c.postalAddress));
     expect(html.indexOf(c.postalAddress)).toBeLessThan(html.indexOf("&#39;stop&#39;"));
+  });
+  test("a multi-line postal address renders with <br>", () => {
+    expect(emailHtml({ ...c, postalAddress: "1 Example Way\nSuite 2\nPhoenix, AZ" })).toContain("<p>1 Example Way<br>Suite 2<br>Phoenix, AZ</p>");
   });
   test("escapes the address and opt-out, and omits an empty signature", () => {
     const html = emailHtml({ ...c, signatureHtml: null, postalAddress: "A & B", optOut: "<x>" });
