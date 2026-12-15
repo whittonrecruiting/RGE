@@ -24,6 +24,7 @@ import { ownDomains, recordEvents } from "@/lib/ledger/record";
 import { strongFactsMessage } from "@/lib/mpc/pitch-guard";
 import { STRONG_FACT_STATUSES } from "@/lib/mpc/queries";
 import { getSettings } from "@/lib/settings/get";
+import { draftingBlocked } from "./blocked";
 import { chooseBullets, composeParts, impliesHiring, type Position, type SavedBullet } from "./compose";
 import { checkDraft, subjectProblems, type GuardContext } from "./guard";
 import { advertisedSubject, firstNameOf, renderDraft, speculativeSubject } from "./render";
@@ -263,9 +264,9 @@ export async function draftProspect(agencyId: string, draftId: string, deps: Dra
   const L = r.loaded;
 
   // Agency settings the feed explains; nothing is drafted until they are fixed.
-  const postalAddress = settings.postalAddress?.trim() ?? "";
+  if (draftingBlocked(settings) !== null) return "waiting";
+  const postalAddress = settings.postalAddress!.trim();
   const template = settings.templates.pitch;
-  if (postalAddress === "" || (template.match(/\[bullet\]/g) ?? []).length !== 3) return "waiting";
 
   const subject =
     L.kind === "advertised" ? advertisedSubject(L.postingTitle ?? "") : speculativeSubject(L.headlineRole);

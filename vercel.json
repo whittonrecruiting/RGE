@@ -3,6 +3,7 @@
   "regions": ["pdx1"],
   "crons": [
     { "path": "/api/cron/gmail-sync", "schedule": "*/5 * * * *" },
-    { "path": "/api/cron/research", "schedule": "*/5 * * * *" }
+    { "path": "/api/cron/research", "schedule": "*/5 * * * *" },
+    { "path": "/api/cron/drafting", "schedule": "*/5 * * * *" }
   ]
 }
