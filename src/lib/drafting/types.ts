@@ -15,3 +15,8 @@ export type DraftContent = {
 export type DraftKind = "advertised" | "speculative";
 
 export const TEMPLATE_BULLETS_ERROR = "The pitch template needs three [bullet] lines. Fix it in Settings.";
+
+/** Refusal copy for approval decisions (Task 7). */
+export const DRAFT_CHANGED = "This draft changed. Review the new version.";
+export const NOT_WAITING = "This draft is not waiting for a decision.";
+export const DECISION_LIMIT = 200;
