@@ -99,3 +99,8 @@ for (const vp of [
     expect(await page.locator("body").innerText()).not.toContain("\u2014");
   });
 }
+
+test("the health strip names no drafts when none wait", async ({ page }) => {
+  await page.goto("/dev/campaign?view=empty");
+  await expect(page.getByRole("region", { name: "Campaign health" }).getByRole("link", { name: /drafts?$/ })).toHaveCount(0);
+});

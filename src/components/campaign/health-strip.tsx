@@ -15,9 +15,20 @@ function Pill({ tone, children }: { tone: string; children: React.ReactNode }) {
 
 /**
  * Top of the Campaign tab: the latest research run ("Research ran 5:02 AM · 41 prospects", or why it
- * stopped), how many inboxes are live, which need attention, and whether mail history is still importing.
+ * stopped), the drafts waiting for approval, how many inboxes are live, which need attention, and whether mail history is still importing.
  */
-export function HealthStrip({ inboxes, research = null, timeZone }: { inboxes: InboxView[]; research?: RunView | null; timeZone: string }) {
+export function HealthStrip({
+  inboxes,
+  research = null,
+  timeZone,
+  pendingDrafts = 0,
+}: {
+  inboxes: InboxView[];
+  research?: RunView | null;
+  timeZone: string;
+  /** Drafts waiting for approval across the agency. Hidden at zero. */
+  pendingDrafts?: number;
+}) {
   const researchText = researchHealthText(research, timeZone);
   const stopped = runStopped(research);
   const connected = inboxes.filter((i) => i.status === "connected");
@@ -33,6 +44,14 @@ export function HealthStrip({ inboxes, research = null, timeZone }: { inboxes: I
           <Link href="/campaign/research" className="text-gold underline underline-offset-2">
             View research
           </Link>
+        </p>
+      )}
+      {pendingDrafts > 0 && (
+        <p className="text-sm text-text">
+          <Link href="/approvals" className="font-semibold text-gold underline underline-offset-2">
+            {plural(pendingDrafts, "draft", "drafts")}
+          </Link>{" "}
+          waiting for approval
         </p>
       )}
       {anyInbox ? (

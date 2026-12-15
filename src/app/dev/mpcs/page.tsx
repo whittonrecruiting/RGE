@@ -85,6 +85,7 @@ const draftDetail: MpcDetail = {
   payFloorStrict: false,
   payTarget: null,
   overlapPriority: 0,
+  approvalMode: null,
   createdAt: new Date(0),
   updatedAt: new Date(0),
 };
@@ -108,6 +109,7 @@ const detail: MpcDetail = {
   payFloorStrict: true,
   payTarget: 185000,
   overlapPriority: 2,
+  approvalMode: null,
   createdAt: new Date(0),
   updatedAt: new Date(0),
 };

@@ -72,6 +72,7 @@ export default async function DevCampaignPage({ searchParams }: Props) {
                 : devCampaignResearch
           }
           failures={empty ? [] : devFailures}
+          pendingDrafts={empty ? 0 : 74}
         />
       </div>
     </AppShell>

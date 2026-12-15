@@ -27,13 +27,15 @@ type Props = {
   research: CampaignResearch;
   /** Research candidates that failed recently. */
   failures: FailureView[];
+  /** Drafts waiting for approval across the agency. */
+  pendingDrafts?: number;
 };
 
 /** Campaign tab: health strip, Performance, Research, Activity, Opt-outs and bounces, Errors. */
-export function CampaignSections({ inboxes, optOuts, canAddOptOut, optOutQuery = "", timeZone, research, failures }: Props) {
+export function CampaignSections({ inboxes, optOuts, canAddOptOut, optOutQuery = "", timeZone, research, failures, pendingDrafts = 0 }: Props) {
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      <HealthStrip inboxes={inboxes} research={research.run} timeZone={timeZone} />
+      <HealthStrip inboxes={inboxes} research={research.run} timeZone={timeZone} pendingDrafts={pendingDrafts} />
       <Section title="Performance">
         <Empty>{EMPTY.performance}</Empty>
       </Section>

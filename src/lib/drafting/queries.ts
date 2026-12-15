@@ -177,3 +177,14 @@ export async function pendingCount(member: Member): Promise<number> {
     return row?.n ?? 0;
   });
 }
+
+/** Pending drafts across the whole agency, for the Campaign health strip. */
+export async function agencyPendingCount(member: Member): Promise<number> {
+  return withAgency(member.agencyId, async (tx) => {
+    const [row] = await tx
+      .select({ n: sql<number>`count(*)`.mapWith(Number) })
+      .from(drafts)
+      .where(eq(drafts.status, "pending"));
+    return row?.n ?? 0;
+  });
+}

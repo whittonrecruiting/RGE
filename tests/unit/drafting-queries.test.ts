@@ -11,7 +11,7 @@ import {
   prospects,
   researchRuns,
 } from "@/db/schema";
-import { approvalFeed, pendingCount } from "@/lib/drafting/queries";
+import { agencyPendingCount, approvalFeed, pendingCount } from "@/lib/drafting/queries";
 import { writeVersion } from "@/lib/drafting/versions";
 import { NO_POSTAL_ADDRESS } from "@/lib/drafting/blocked";
 import type { DraftParts } from "@/lib/drafting/types";
@@ -213,6 +213,9 @@ describe("approvalFeed", () => {
     expect(flagged.checksPassed.length).toBe(7);
     expect(await pendingCount(f.recA)).toBe(4);
     expect(await pendingCount(f.recB)).toBe(1);
+    // The agency count is every member's pending drafts (held, queued and decided ones are not waiting).
+    expect(await agencyPendingCount(f.recA)).toBe(5);
+    expect(await agencyPendingCount(f.recB)).toBe(5);
   });
 
   test("filter flagged and speculative narrow the list; counts ignore the filter", async () => {

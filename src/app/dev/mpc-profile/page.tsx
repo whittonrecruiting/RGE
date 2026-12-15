@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { AppShell } from "@/components/shell/app-shell";
 import { PageTitle } from "@/components/shell/page-title";
+import { ApprovalMode } from "@/components/mpc/approval-mode";
 import { ConsentCard } from "@/components/mpc/ConsentCard";
 import { FactList, type FactItem } from "@/components/mpc/FactList";
 import { CredentialsEditor, RestrictionsEditor } from "@/components/mpc/RestrictionsEditor";
@@ -73,6 +74,11 @@ export default async function Page({ searchParams }: Props) {
     <AppShell>
       <div className="flex min-w-0 flex-col gap-6">
         <PageTitle>MPC profile sections</PageTitle>
+        {canEdit && (
+          <Section title="Approval">
+            <ApprovalMode mpcId="a" mode={null} agencyMode="manual" />
+          </Section>
+        )}
         <Section title="Facts">
           <FactList mpcId="a" canEdit={canEdit} facts={facts} />
         </Section>

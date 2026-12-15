@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { AddSources, DocumentList } from "@/components/mpc/AddSources";
 import { BuildReview } from "@/components/mpc/BuildReview";
 import { StatusBadge } from "@/components/mpc/badges";
+import { ApprovalMode } from "@/components/mpc/approval-mode";
 import { ConsentCard } from "@/components/mpc/ConsentCard";
 import { FactList } from "@/components/mpc/FactList";
 import { FindMore } from "@/components/mpc/FindMore";
@@ -25,6 +26,7 @@ import { getMpc, getPitchReadiness, listActiveMembers, listSavedBullets } from "
 import { strongFactsMessage } from "@/lib/mpc/pitch-guard";
 import { mpcTitle } from "@/lib/mpc/schema";
 import { mpcResearch } from "@/lib/research/queries";
+import { getSettings } from "@/lib/settings/get";
 
 export const metadata: Metadata = { title: "MPC" };
 /** The preview action runs a research tick in after(), which assumes the 300-second limit. */
@@ -42,7 +44,7 @@ export default async function MpcPage({ params, searchParams }: Props) {
   const canEdit = can(member, "mpc.edit", { ownerUserId: mpc.ownerUserId });
   const canReassign = can(member, "team.manage");
   const members = canReassign ? await listActiveMembers(member) : [];
-  const [documents, facts, restrictions, credentials, consents, readiness, savedBullets, research] = await Promise.all([
+  const [documents, facts, restrictions, credentials, consents, readiness, savedBullets, research, settings] = await Promise.all([
     listDocuments(member, mpc.id),
     listFacts(member, mpc.id),
     listRestrictions(member, mpc.id),
@@ -51,6 +53,7 @@ export default async function MpcPage({ params, searchParams }: Props) {
     getPitchReadiness(member, mpc.id),
     listSavedBullets(member, mpc.id),
     mpc.status === "draft" ? Promise.resolve(null) : mpcResearch(member, mpc.id),
+    getSettings(member.agencyId),
   ]);
   const isDraft = mpc.status === "draft";
   const factItems = facts.map((f) => ({
@@ -142,6 +145,12 @@ export default async function MpcPage({ params, searchParams }: Props) {
       {canEdit && (
         <Section title="Status">
           <StatusControls mpcId={mpc.id} status={mpc.status} />
+        </Section>
+      )}
+
+      {canEdit && (
+        <Section title="Approval">
+          <ApprovalMode key={mpc.id} mpcId={mpc.id} mode={mpc.approvalMode} agencyMode={settings.approvalMode} />
         </Section>
       )}
 

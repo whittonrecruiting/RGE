@@ -6,7 +6,7 @@ Whitton Recruiting is the first user and runs on it for free; RGE is the product
 
 ## Status
 
-Building. Plans 1 to 3 are in place. Plan 1 (Foundation): Clerk sign-in with one organization per agency, the app shell, team management, agency settings, and MPC profiles (documents, AI extraction with quote checks, Find more web facts, facts, restrictions, credentials and consent). Plan 2 added the contact ledger and Gmail inboxes, and Plan 3 the research engine described below. Drafting, approvals, sending and reporting come in later plans. The design is in `docs/superpowers/specs/2026-11-20-rge-v1-design.md`.
+Building. Plans 1 to 4 are in place. Plan 1 (Foundation): Clerk sign-in with one organization per agency, the app shell, team management, agency settings, and MPC profiles (documents, AI extraction with quote checks, Find more web facts, facts, restrictions, credentials and consent). Plan 2 added the contact ledger and Gmail inboxes, and Plan 3 the research engine, and Plan 4 drafting and approvals, both described below. Sending, follow-ups, reply handling and reporting come in later plans. The design is in `docs/superpowers/specs/2026-11-20-rge-v1-design.md`.
 
 Stack: Next.js 16 and TypeScript, Clerk organizations, Postgres (Neon) through Drizzle with row-level security, Vercel Blob, the Vercel AI SDK with Anthropic, Vitest (on PGlite) and Playwright.
 
@@ -83,6 +83,22 @@ Every send day at 05:00 agency time, the first cron tick creates the agency's da
 The Owner (or an Admin) pastes the agency's Apollo API key in Settings > Integrations, then presses Test. The key is stored encrypted with `RGE_TOKEN_KEY` and only its last 4 characters are shown. It must be a master key whose scope includes `mixed_people/api_search` (free people search) and `people/match` (email lookup, 1 credit when an email comes back). RGE never asks Apollo for phone numbers, personal emails or waterfall enrichment. If the key stops working or credits run out, research marks it failing, shows a banner in Settings, and sends remaining companies to Needs research.
 
 No new environment variables: `RGE_TOKEN_KEY` and `CRON_SECRET` are already set.
+
+## Drafting and approvals
+
+**How drafts are made.** `/api/cron/drafting` runs every 5 minutes (`vercel.json`) with a bounded tick of about 270 seconds. Each tick queues one draft for every open Clean or Flagged prospect from a daily research run (the unique key on the prospect makes queueing safe to repeat), then works through the queue in leased steps, so an interrupted draft resumes. Before drafting, RGE re-checks the contact's suppression and the company's do-not-contact match; a hit dismisses the prospect. A paused MPC is not drafted, and a removed or placed MPC's open prospects are dismissed. With no agency postal address set, nothing is drafted and the feed says why.
+
+**What the AI does and does not do.** The model only proposes a short background phrase and picks three facts for the bullets. Code builds the email from the agency template: subject, greeting, bullets, then the footer in this order (the sending inbox's signature, the postal address, the opt-out line). Real drafts start from the MPC's saved bullets and change one only when a specific company calls for it. Facts, `whyCompany`, posting titles and company names are treated as data, never instructions. Drafting is metered per recruiter and stops for the month once their cost reaches the same $100 ceiling as research; their drafts stay queued.
+
+**The draft guard.** Every draft, and every Ask RGE edit, passes the same checks in code: no em dashes, emojis, bold or links in the body; the exact template shape with exactly three bullets, each restating one usable or confirmed fact; nothing from the never-say list and no confidential fields; no compensation, work authorization or candidate name; a work email recipient; a subject that ends with "?"; and, for speculative pitches, no claim or hint that the company is hiring (a code check, then a yes or no check by a small model). A draft that fails is regenerated once, then held with the reason. A held draft is never shown as approvable; Retry is on the card.
+
+**Approval hashes.** Each version of a draft is stored whole, never changed, with a SHA-256 content hash. An approval records the hash it was made on and is valid only while it still points at the current version and the hash recomputed from that version's content matches. An edit through Ask RGE writes a new version, which voids the approval and returns the draft to pending. Approving on a screen that is out of date is refused with "This draft changed. Review the new version." Approve all includes only clean, pending drafts whose hash still matches what was on screen. Undo works for both approve and deny. Only the owner of the MPC decides on its drafts, because the email goes out from that recruiter's own inbox.
+
+**Approval mode.** The default is manual and is set per agency in Settings. Each MPC can override it from its page (Approval: Agency default, Manual or Auto). Turning on Auto, for the agency or one MPC, needs a confirm that shows the warning text. Auto approves clean first-touch drafts only; flagged drafts always wait.
+
+**Where it shows up.** `/approvals` is the feed on phone and desktop. The gold count on Approvals in the nav is the member's waiting drafts, and the Campaign health strip shows the agency's total. Nothing is sent in Plan 4; sending reads only an approved version whose hash still matches.
+
+**Ask RGE limits.** The panel works on the draft in focus. It can edit the background phrase and bullets, explain the draft, and suggest two changes to the MPC (confirm an interview-only fact, or add a never-say phrase); you apply a suggestion with a button, never the model. Each message is one metered call and counts against the same limits as other member AI calls (30 per user per hour, 300 per agency per day). A message is at most 1,000 characters, the browser keeps the last 10 messages, and nothing is stored on the server.
 
 ## Repository layout
 

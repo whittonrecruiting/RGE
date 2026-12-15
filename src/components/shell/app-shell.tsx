@@ -4,7 +4,8 @@ import { NAV_ITEMS } from "./nav-items";
 import { PhoneNav } from "./phone-nav";
 import { UserMenu } from "./user-menu";
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+/** `waiting` is the signed-in member's pending draft count, shown as a gold count on Approvals. */
+export function AppShell({ children, waiting = 0 }: { children: React.ReactNode; waiting?: number }) {
   return (
     <div className="min-h-dvh">
       {/* Desktop sidebar */}
@@ -14,7 +15,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
         <nav aria-label="Primary" className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-2">
           {NAV_ITEMS.map((item) => (
-            <SidebarLink key={item.href} item={item} />
+            <SidebarLink key={item.href} item={item} count={item.href === "/approvals" ? waiting : 0} />
           ))}
         </nav>
         <div className="border-t border-line p-3">
@@ -32,7 +33,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {children}
       </main>
 
-      <PhoneNav />
+      <PhoneNav waiting={waiting} />
     </div>
   );
 }

@@ -157,3 +157,35 @@ test("read-only viewers get no preview button", async ({ page }) => {
   const card = page.locator("section", { has: page.getByRole("heading", { name: "Research", exact: true }) });
   await expect(card.getByRole("button", { name: "Preview research" })).toHaveCount(0);
 });
+
+for (const vp of [
+  { w: 390, h: 844, name: "phone" },
+  { w: 1440, h: 900, name: "desktop" },
+]) {
+  test(`approval mode auto needs the warning confirm on ${vp.name}`, async ({ page }) => {
+    await page.setViewportSize({ width: vp.w, height: vp.h });
+    await page.goto("/dev/mpc-profile");
+    const select = page.getByLabel("Approval mode");
+    await select.scrollIntoViewIfNeeded();
+    await expect(select).toHaveValue("default");
+    await expect(select.locator("option").first()).toHaveText("Agency default (manual)");
+    await expect(page.getByText("Emails will send without your review.")).toHaveCount(0);
+
+    await select.selectOption("auto");
+    const warning = page.getByRole("alert").filter({ hasText: "Emails will send without your review. You are responsible for every message sent from your account." });
+    await expect(warning).toBeVisible();
+    await expect(warning.getByText("Auto only approves clean drafts. Flagged drafts and replies always wait for you.")).toBeVisible();
+    await expect(warning.getByRole("button", { name: "Turn on Auto" })).toBeVisible();
+    expect(await overflowReport(page)).toEqual(FITS);
+
+    // Cancel puts the choice back; nothing was saved.
+    await warning.getByRole("button", { name: "Cancel" }).click();
+    await expect(warning).toHaveCount(0);
+    await expect(select).toHaveValue("default");
+  });
+}
+
+test("approval mode is hidden from teammates who cannot edit", async ({ page }) => {
+  await page.goto("/dev/mpc-profile?view=readonly");
+  await expect(page.getByLabel("Approval mode")).toHaveCount(0);
+});

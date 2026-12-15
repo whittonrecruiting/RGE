@@ -40,6 +40,7 @@ const mpcColumns = {
   payFloorStrict: mpcs.payFloorStrict,
   payTarget: mpcs.payTarget,
   overlapPriority: mpcs.overlapPriority,
+  approvalMode: mpcs.approvalMode,
   createdAt: mpcs.createdAt,
   updatedAt: mpcs.updatedAt,
 };
@@ -167,6 +168,8 @@ export type MpcDetail = {
   payFloorStrict: boolean;
   payTarget: number | null;
   overlapPriority: number;
+  /** Null means the agency default applies. */
+  approvalMode: "manual" | "auto" | null;
   createdAt: Date;
   updatedAt: Date;
 };
