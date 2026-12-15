@@ -29,6 +29,8 @@ import {
 } from "@/lib/drafting/actions";
 import { AUTO_OWNER_ONLY, DRAFT_CHANGED, MPC_INACTIVE, NOT_WAITING } from "@/lib/drafting/types";
 import { reassignMpc } from "@/lib/mpc/actions";
+import { MODELS, type GenerateFn } from "@/lib/ai/models";
+import { runDraftingTick } from "@/lib/drafting/tick";
 import { removeMember } from "@/lib/team/actions";
 import { setTeamClerk, type TeamClerk } from "@/lib/team/clerk-client";
 import { renderDraft } from "@/lib/drafting/render";
@@ -552,6 +554,38 @@ describe("approve-time re-check", () => {
     expect(await decisionsOf(two.draftId)).toHaveLength(0);
     expect((await draftRow(fine.draftId)).status).toBe("approved");
     expect((await decisionEvents()).map((e) => e.type)).toEqual(["approved"]);
+  });
+
+  test("Retry after an approve-time hold redrafts the draft instead of dropping it", async () => {
+    const s = await seedDraft(f.recA);
+    await asOwner(db, (tx) => tx.insert(mpcRestrictions).values({ agencyId: f.agency.id, mpcId: s.mpcId, kind: "never_say", value: "jury trials" }));
+    expect((await asMember(f.recA, () => approveDraft(s.draftId, s.hash))).ok).toBe(false);
+    expect((await draftRow(s.draftId)).status).toBe("held");
+    const prospectStatus = async () => (await asOwner(db, (tx) => tx.select().from(prospects).where(eq(prospects.id, s.prospectId))))[0]!.status;
+    expect(await prospectStatus()).toBe("open");
+
+    expect(await asMember(f.recA, () => retryHeld(s.draftId))).toEqual({ ok: true });
+    const generate = (async (args: Parameters<GenerateFn>[0]) => {
+      if (args.model === MODELS.bulk) return { implies: false };
+      return {
+        background: "commercial litigation and trial",
+        bullets: [
+          { position: 1, factId: s.parts.bullets[0]!.factId, text: "Six years of commercial litigation" },
+          { position: 2, factId: s.parts.bullets[1]!.factId, text: "First-chaired four trials to verdict" },
+          { position: 3, factId: s.parts.bullets[2]!.factId, text: "Argued appeals before the state supreme court" },
+        ],
+        swap: null,
+      };
+    }) as GenerateFn;
+    await runDraftingTick(Date.now() + 600_000, { generate, now: () => new Date() });
+
+    const row = await draftRow(s.draftId);
+    expect(row.status).toBe("pending");
+    expect(row.currentVersionId).not.toBe(s.versionId);
+    const vs = await asOwner(db, (tx) => tx.select().from(draftVersions).where(eq(draftVersions.draftId, s.draftId)));
+    expect(vs).toHaveLength(2);
+    expect(vs.find((v) => v.id === row.currentVersionId)!.body).not.toContain("jury trials");
+    expect(await prospectStatus()).toBe("drafted");
   });
 
   test("a fact made interview only after drafting refuses the approval", async () => {

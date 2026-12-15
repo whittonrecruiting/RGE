@@ -1,9 +1,9 @@
 "use server";
 
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { Tx } from "@/db/client";
-import { approvalDecisions, companies, contacts, draftVersions, drafts, mpcs } from "@/db/schema";
+import { approvalDecisions, companies, contacts, draftVersions, drafts, mpcs, prospects } from "@/db/schema";
 import { withAgency } from "@/db/with-agency";
 import { requireMember, type Member } from "@/lib/auth";
 import { ownDomains, recordEvents } from "@/lib/ledger/record";
@@ -66,7 +66,17 @@ async function recheckOrHold(tx: Tx, d: DraftRow, v: VersionRow, cache: RecheckC
       updatedAt: new Date(),
     })
     .where(eq(drafts.id, d.id));
+  // A held draft's prospect is open, as drafting's own holds leave it, so Retry redrafts it.
+  await reopenProspect(tx, d.prospectId);
   return r.problem;
+}
+
+/** Sets a prospect marked drafted back to open (a held or requeued draft is drafted again from it). */
+async function reopenProspect(tx: Tx, prospectId: string): Promise<void> {
+  await tx
+    .update(prospects)
+    .set({ status: "open", updatedAt: new Date() })
+    .where(and(eq(prospects.id, prospectId), eq(prospects.status, "drafted")));
 }
 
 /** Writes the decision row, updates the draft, and records the ledger event for approve and deny. */
@@ -181,6 +191,7 @@ export async function retryHeld(draftId: string): Promise<DecisionResult> {
       .update(drafts)
       .set({ status: "queued", attempts: 0, heldReason: null, leasedUntil: null, nextAttemptAt: null, updatedAt: new Date() })
       .where(eq(drafts.id, d.id));
+    await reopenProspect(tx, d.prospectId);
     return { ok: true };
   });
 }
