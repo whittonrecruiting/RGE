@@ -268,4 +268,23 @@ describe("approvalFeed", () => {
     await setSettings({ postalAddress: ADDRESS });
     expect((await approvalFeed(f.recA, "all", NOW)).blocked).toBeNull();
   });
+
+  test("drafts of a removed or placed MPC leave the feed and the counts", async () => {
+    const keep = await seedDraft(f.recA, { name: "Active" });
+    const gone = await seedDraft(f.recA, { name: "Removed" });
+    const done = await seedDraft(f.recA, { name: "Placed" });
+    const heldGone = await seedDraft(f.recA, { status: "held", heldReason: "No first name for this contact.", name: "Held Removed" });
+    await asOwner(db, async (tx) => {
+      for (const [id, status] of [[gone, "removed"], [done, "placed"], [heldGone, "removed"]] as const) {
+        const [d] = await tx.select({ mpcId: drafts.mpcId }).from(drafts).where(eq(drafts.id, id));
+        await tx.update(mpcs).set({ status }).where(eq(mpcs.id, d!.mpcId));
+      }
+    });
+    const feed = await approvalFeed(f.recA, "all", NOW);
+    expect(feed.cards.map((c) => c.draftId)).toEqual([keep]);
+    expect(feed.held).toEqual([]);
+    expect(feed.counts.pending).toBe(1);
+    expect(await pendingCount(f.recA)).toBe(1);
+    expect(await agencyPendingCount(f.recA)).toBe(1);
+  });
 });

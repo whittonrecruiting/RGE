@@ -150,7 +150,13 @@ export default async function MpcPage({ params, searchParams }: Props) {
 
       {canEdit && (
         <Section title="Approval">
-          <ApprovalMode key={mpc.id} mpcId={mpc.id} mode={mpc.approvalMode} agencyMode={settings.approvalMode} />
+          <ApprovalMode
+            key={mpc.id}
+            mpcId={mpc.id}
+            mode={mpc.approvalMode}
+            agencyMode={settings.approvalMode}
+            canAuto={can(member, "draft.decide", { ownerUserId: mpc.ownerUserId })}
+          />
         </Section>
       )}
 

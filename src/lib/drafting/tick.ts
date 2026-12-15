@@ -14,7 +14,8 @@ import { draftProspect as realDraftProspect } from "./draft-prospect";
 
 export { draftingBlocked } from "./blocked";
 
-export const DRAFT_LEASE_MS = 120_000;
+/** Matches the drafting route's maxDuration (300 s), so a draft is never claimed twice while a tick still works it. */
+export const DRAFT_LEASE_MS = 300_000;
 export const DRAFT_MAX_ATTEMPTS = 3;
 /** No draft starts with less than this left before the function is killed. */
 export const DRAFT_MIN_MS = 45_000;

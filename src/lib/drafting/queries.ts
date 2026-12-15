@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import { companies, contacts, draftVersions, drafts, mpcs, postings, prospects, type EmailTier } from "@/db/schema";
 import { withAgency } from "@/db/with-agency";
 import type { Member } from "@/lib/auth";
@@ -11,7 +11,12 @@ import { emailHtml } from "./content";
 import { versionContent } from "./draft-data";
 import type { DraftContent } from "./types";
 
-/** Views for the approval feed. Every reader takes the signed-in member and shows only their own drafts. */
+/**
+ * Views for the approval feed. Every reader takes the signed-in member and shows only their own
+ * drafts. Drafts of a removed or placed MPC are never shown or counted: they cannot be approved.
+ */
+
+const GONE_MPC = ["removed", "placed"] as const;
 
 export type FeedFilter = "all" | "flagged" | "advertised" | "speculative";
 
@@ -96,6 +101,7 @@ export async function approvalFeed(member: Member, filter: FeedFilter, now: Date
       .where(
         and(
           eq(drafts.ownerUserId, member.userId),
+          notInArray(mpcs.status, [...GONE_MPC]),
           sql`(${drafts.status} IN ('pending', 'held') OR (${drafts.status} IN ('approved', 'denied') AND ${drafts.decidedAt} >= ${new Date(now.getTime() - DECIDED_WINDOW_MS)}))`,
         ),
       );
@@ -173,7 +179,8 @@ export async function pendingCount(member: Member): Promise<number> {
     const [row] = await tx
       .select({ n: sql<number>`count(*)`.mapWith(Number) })
       .from(drafts)
-      .where(and(eq(drafts.ownerUserId, member.userId), eq(drafts.status, "pending")));
+      .innerJoin(mpcs, eq(mpcs.id, drafts.mpcId))
+      .where(and(eq(drafts.ownerUserId, member.userId), eq(drafts.status, "pending"), notInArray(mpcs.status, [...GONE_MPC])));
     return row?.n ?? 0;
   });
 }
@@ -184,7 +191,8 @@ export async function agencyPendingCount(member: Member): Promise<number> {
     const [row] = await tx
       .select({ n: sql<number>`count(*)`.mapWith(Number) })
       .from(drafts)
-      .where(eq(drafts.status, "pending"));
+      .innerJoin(mpcs, eq(mpcs.id, drafts.mpcId))
+      .where(and(eq(drafts.status, "pending"), notInArray(mpcs.status, [...GONE_MPC])));
     return row?.n ?? 0;
   });
 }

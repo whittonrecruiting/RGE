@@ -13,15 +13,26 @@ const toChoice = (mode: Mode | null): Choice => mode ?? "default";
 /**
  * Per-MPC approval mode: the agency default, or Manual or Auto for this MPC. Manual and the default save
  * at once. Auto shows the warning and saves only after the recruiter confirms it. Rendered only for people
- * who can edit the MPC; the server checks that again.
+ * who can edit the MPC; the server checks that again. Only the MPC's owner may turn on Auto (canAuto), since
+ * the email goes out from their inbox: for anyone else the option is shown but disabled.
  */
-export function ApprovalMode({ mpcId, mode, agencyMode }: { mpcId: string; mode: Mode | null; agencyMode: Mode }) {
+export function ApprovalMode({
+  mpcId,
+  mode,
+  agencyMode,
+  canAuto,
+}: {
+  mpcId: string;
+  mode: Mode | null;
+  agencyMode: Mode;
+  canAuto: boolean;
+}) {
   const id = useId();
   const [saved, setSaved] = useState<Choice>(toChoice(mode));
   const [choice, setChoice] = useState<Choice>(toChoice(mode));
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const [pending, start] = useTransition();
-  const confirming = choice === "auto" && saved !== "auto";
+  const confirming = canAuto && choice === "auto" && saved !== "auto";
 
   function save(next: Choice, confirmed: boolean) {
     setMessage(null);
@@ -65,8 +76,13 @@ export function ApprovalMode({ mpcId, mode, agencyMode }: { mpcId: string; mode:
         >
           <option value="default">Agency default ({agencyMode})</option>
           <option value="manual">Manual</option>
-          <option value="auto">Auto</option>
+          <option value="auto" disabled={!canAuto}>
+            {canAuto ? "Auto" : "Auto (owner only)"}
+          </option>
         </select>
+        {!canAuto && (
+          <p className="text-sm text-text-soft [overflow-wrap:anywhere]">Only the recruiter who owns this MPC can turn on Auto.</p>
+        )}
         <p className="text-sm text-text-soft [overflow-wrap:anywhere]">
           {effective === "auto"
             ? "Clean drafts for this MPC are approved automatically. Flagged drafts and replies still wait for you."

@@ -22,3 +22,5 @@ export const NOT_WAITING = "This draft is not waiting for a decision.";
 export const DECISION_LIMIT = 200;
 export const DRAFT_NOT_FOUND = "Draft not found.";
 export const NOT_DRAFT_OWNER = "Only the recruiter who owns this MPC can decide on its drafts.";
+export const MPC_INACTIVE = "This candidate is no longer active.";
+export const AUTO_OWNER_ONLY = "Only the recruiter who owns this MPC can turn on Auto.";

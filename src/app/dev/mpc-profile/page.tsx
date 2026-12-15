@@ -60,6 +60,7 @@ const SAVED = [
 ];
 
 type Props = { searchParams: Promise<{ view?: string; consent?: string; pitch?: string; research?: string }> };
+// view=manager: a manager who can edit the MPC but does not own it (no Auto).
 
 export default async function Page({ searchParams }: Props) {
   if (process.env.NODE_ENV === "production") notFound();
@@ -76,7 +77,7 @@ export default async function Page({ searchParams }: Props) {
         <PageTitle>MPC profile sections</PageTitle>
         {canEdit && (
           <Section title="Approval">
-            <ApprovalMode mpcId="a" mode={null} agencyMode="manual" />
+            <ApprovalMode mpcId="a" mode={null} agencyMode="manual" canAuto={view !== "manager"} />
           </Section>
         )}
         <Section title="Facts">

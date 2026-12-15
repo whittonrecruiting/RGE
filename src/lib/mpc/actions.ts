@@ -6,6 +6,7 @@ import { memberships, mpcs } from "@/db/schema";
 import { isCheckViolation } from "@/db/errors";
 import { withAgency } from "@/db/with-agency";
 import { requireMember } from "@/lib/auth";
+import { moveMpcDrafts } from "@/lib/drafting/owner-change";
 import { can } from "@/lib/permissions";
 import { isUuid } from "./queries";
 import {
@@ -230,7 +231,10 @@ export async function pauseAllMpcs(reason: string, scope: "mine" | "agency" = "m
   return { ok: true, count: paused.length };
 }
 
-/** Owner and Admin only: hand an MPC to another active member. */
+/**
+ * Owner and Admin only: hand an MPC to another active member. Its drafts move with it in the same
+ * transaction: pending and approved drafts go back to the queue for the new owner's inbox.
+ */
 export async function reassignMpc(id: string, newOwnerUserId: string): Promise<MpcResult> {
   const member = await requireMember();
   // Recruiters never reassign. There is no mpc.reassign action; the manager check is team.manage.
@@ -238,14 +242,17 @@ export async function reassignMpc(id: string, newOwnerUserId: string): Promise<M
   if (!isUuid(id)) return fail(NOT_FOUND);
   if (!isUuid(newOwnerUserId)) return fail(NOT_ACTIVE_MEMBER);
   const result = await withAgency(member.agencyId, async (tx): Promise<MpcResult> => {
-    const [current] = await tx.select({ id: mpcs.id }).from(mpcs).where(eq(mpcs.id, id));
+    const [current] = await tx.select({ id: mpcs.id, ownerUserId: mpcs.ownerUserId }).from(mpcs).where(eq(mpcs.id, id)).for("update");
     if (!current) return fail(NOT_FOUND);
     const [target] = await tx
       .select({ userId: memberships.userId })
       .from(memberships)
       .where(and(eq(memberships.userId, newOwnerUserId), eq(memberships.status, "active")));
     if (!target) return fail(NOT_ACTIVE_MEMBER);
+    if (current.ownerUserId === target.userId) return { ok: true };
     await tx.update(mpcs).set({ ownerUserId: target.userId, updatedAt: new Date() }).where(eq(mpcs.id, id));
+    // The drafts follow the MPC; pending and approved ones are drafted again from the new owner's inbox.
+    await moveMpcDrafts(tx, { agencyId: member.agencyId, mpcIds: [id], newOwnerUserId: target.userId, actingUserId: member.userId });
     return { ok: true };
   });
   if (result.ok) revalidate(id);

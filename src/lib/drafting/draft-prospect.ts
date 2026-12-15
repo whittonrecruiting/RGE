@@ -48,7 +48,6 @@ type Loaded = {
   ownerUserId: string;
   mpcId: string;
   kind: DraftKind;
-  approvalMode: string | null;
   headlineRole: string;
   location: string;
   firstName: string;
@@ -85,6 +84,17 @@ function recomputeFlags(codes: string[], consentCount: number): string[] {
   return [...new Set(out)];
 }
 
+/** The buckets a prospect must still be in to be drafted. */
+const DRAFTABLE_BUCKETS = new Set(["clean", "flagged"]);
+
+/**
+ * The prospect is no longer one to draft (research moved it out of the clean and flagged buckets,
+ * or it is no longer open): deletes the queued draft row and leaves the prospect as it is.
+ */
+async function dropDraft(tx: Tx, draftId: string): Promise<void> {
+  await tx.delete(drafts).where(and(eq(drafts.id, draftId), eq(drafts.status, "queued")));
+}
+
 /** Dismisses the prospect (adding a code when given) and deletes its queued draft row. */
 async function dismiss(tx: Tx, draftId: string, prospectId: string, code: string | null): Promise<void> {
   await tx
@@ -111,6 +121,16 @@ async function load(agencyId: string, draftId: string, now: Date, timeZone: stri
     if (mpc.status === "removed" || mpc.status === "placed" || prospect.status === "dismissed") {
       await dismiss(tx, draftId, prospect.id, null);
       return { done: "dismissed" };
+    }
+    // Research may have moved the prospect since the draft was queued (for example a posting that
+    // went away sends it to needs_research). The draft goes; the prospect stays as research left it.
+    if (prospect.status !== "open" || !DRAFTABLE_BUCKETS.has(prospect.bucket)) {
+      await dropDraft(tx, draftId);
+      return { done: "dismissed" };
+    }
+    // The draft follows its MPC's owner, whose inbox it is drafted from.
+    if (draft.ownerUserId !== mpc.ownerUserId) {
+      await tx.update(drafts).set({ ownerUserId: mpc.ownerUserId, updatedAt: new Date() }).where(eq(drafts.id, draftId));
     }
 
     const [contact] = prospect.contactId
@@ -182,7 +202,6 @@ async function load(agencyId: string, draftId: string, now: Date, timeZone: stri
         ownerUserId: mpc.ownerUserId,
         mpcId: mpc.id,
         kind: draft.kind,
-        approvalMode: mpc.approvalMode,
         headlineRole: mpc.headlineRole!,
         location: mpc.location!,
         firstName,
@@ -246,9 +265,13 @@ type Attempt = { ok: true; content: DraftContent; parts: DraftParts } | { ok: fa
 /**
  * Drafts one queued prospect: loads and re-checks it, composes with the model outside any
  * transaction, runs the full draft guard (and, for speculative drafts, the hiring check), then
- * writes the result in one transaction that does nothing if the draft is no longer queued.
- * Returns "waiting" for a paused MPC, the cost ceiling, a missing postal address or inbox (the
- * draft stays queued), and "retry" when a model call failed.
+ * writes the result in one transaction that does nothing if the draft is no longer queued. That
+ * transaction reads the MPC, the prospect and the approval setting again: a pause meanwhile waits,
+ * a removed or placed MPC dismisses, a prospect no longer open in the clean or flagged bucket drops
+ * the draft, a new MPC owner takes the draft (drafted again next tick from their inbox), and auto
+ * approval follows the mode on file now.
+ * Returns "waiting" for a paused MPC, the cost ceiling, a missing postal address or inbox, or an
+ * owner change (the draft stays queued), and "retry" when a model call failed.
  */
 export async function draftProspect(agencyId: string, draftId: string, deps: DraftDeps): Promise<DraftOutcome> {
   const now = deps.now();
@@ -350,8 +373,9 @@ export async function draftProspect(agencyId: string, draftId: string, deps: Dra
     // One regeneration, with every saved bullet opened.
     if (!result.ok) result = await attempt(false);
   } catch (err) {
-    // Reason only, never the facts or the model output. The draft stays queued for a retry.
-    console.error("Drafting failed:", err instanceof Error ? err.message : "unknown error");
+    // The class name only: an error message could carry the facts or the model output. The draft
+    // stays queued for a retry.
+    console.error("Drafting failed:", err instanceof Error ? err.constructor.name : "unknown");
     await withAgency(agencyId, (tx) => recordUsage(tx, agencyId, L.ownerUserId, usages));
     return "retry";
   }
@@ -361,12 +385,40 @@ export async function draftProspect(agencyId: string, draftId: string, deps: Dra
   }
   const passed = result;
   const flagged = L.flagCodes.length > 0;
-  const auto = (L.approvalMode ?? settings.approvalMode) === "auto" && !flagged;
+  // Read again after the model calls: the agency default may have changed meanwhile.
+  const current = await getSettings(agencyId);
 
   return withAgency(agencyId, async (tx): Promise<DraftOutcome> => {
     await recordUsage(tx, agencyId, L.ownerUserId, usages);
+    // The MPC first (shared lock, the same order as a reassign: MPC, then its drafts), then the draft.
+    const [mpc] = await tx
+      .select({ status: mpcs.status, ownerUserId: mpcs.ownerUserId, approvalMode: mpcs.approvalMode })
+      .from(mpcs)
+      .where(eq(mpcs.id, L.mpcId))
+      .for("share");
     const d = await lockQueued(tx, draftId);
     if (!d || d.status !== "queued") return outcomeOf(d?.status);
+
+    // The MPC, the prospect and the owner may have changed while the model was writing.
+    if (!mpc || mpc.status === "removed" || mpc.status === "placed") {
+      await dismiss(tx, draftId, d.prospectId, null);
+      return "dismissed";
+    }
+    if (mpc.status === "paused" || mpc.status === "draft") return "waiting";
+    const [prospect] = await tx
+      .select({ status: prospects.status, bucket: prospects.bucket })
+      .from(prospects)
+      .where(eq(prospects.id, d.prospectId));
+    if (!prospect || prospect.status !== "open" || !DRAFTABLE_BUCKETS.has(prospect.bucket)) {
+      await dropDraft(tx, draftId);
+      return "dismissed";
+    }
+    if (mpc.ownerUserId !== L.ownerUserId) {
+      // Drafted from the old owner's inbox: hand the draft to the new owner and draft it again next tick.
+      await tx.update(drafts).set({ ownerUserId: mpc.ownerUserId, updatedAt: new Date() }).where(eq(drafts.id, draftId));
+      return "waiting";
+    }
+    const auto = (mpc.approvalMode ?? current.approvalMode) === "auto" && !flagged;
 
     const { versionId, hash } = await writeVersion(tx, draftId, passed.content, passed.parts, "drafting", null);
     await tx

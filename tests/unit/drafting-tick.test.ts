@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { eq } from "drizzle-orm";
 import { agencySettings, companies, contacts, drafts, mpcs, prospects, researchRuns } from "@/db/schema";
 import { withAgency } from "@/db/with-agency";
 import type { GenerateFn } from "@/lib/ai/models";
 import type { DraftOutcome } from "@/lib/drafting/draft-prospect";
-import { DRAFT_FAILED, DRAFT_MAX_ATTEMPTS, DRAFT_MIN_MS, draftingBlocked, runDraftingTick } from "@/lib/drafting/tick";
+import { DRAFT_FAILED, DRAFT_LEASE_MS, DRAFT_MAX_ATTEMPTS, DRAFT_MIN_MS, draftingBlocked, runDraftingTick } from "@/lib/drafting/tick";
+import { maxDuration } from "@/app/api/cron/drafting/route";
 import { DEFAULT_SETTINGS } from "@/lib/settings-defaults";
 import { asOwner, createTestDb, seedAgencies, type SeededAgency, type TestDb } from "../helpers/test-db";
 
@@ -152,6 +154,23 @@ describe("runDraftingTick", () => {
     await setSettings(a.id, { postalAddress: "100 Example Way, Phoenix, AZ 85001", templates: { pitch: "Hi [First Name]\n[bullet]" } });
     await runDraftingTick(FAR(), { generate, now: () => NOW, draftProspect });
     expect(await allDrafts()).toHaveLength(0);
+  });
+
+  test("a claimed draft is leased for the cron function's full maxDuration", async () => {
+    expect(DRAFT_LEASE_MS).toBe(maxDuration * 1000);
+    await setSettings(a.id, { postalAddress: "100 Example Way, Phoenix, AZ 85001" });
+    const daily = await runFor(a.id, "daily");
+    await prospect(a, daily);
+    let leasedFor = 0;
+    const draftProspect = vi.fn(async (_agencyId: string, draftId: string) => {
+      const [d] = await asOwner(db, (tx) => tx.select().from(drafts).where(eq(drafts.id, draftId)));
+      leasedFor = d!.leasedUntil!.getTime() - Date.now();
+      return "waiting" as DraftOutcome;
+    });
+    await runDraftingTick(FAR(), { generate, now: () => NOW, draftProspect });
+    expect(draftProspect).toHaveBeenCalledTimes(1);
+    expect(leasedFor).toBeGreaterThan(280_000);
+    expect(leasedFor).toBeLessThanOrEqual(300_000);
   });
 
   test("a draft that keeps returning retry is held after three attempts", async () => {

@@ -363,6 +363,22 @@ describe("askRge", () => {
     expect(prompt.match(/<\/history>/g)).toHaveLength(1);
     expect(prompt.match(/<request>/g)).toHaveLength(1);
   });
+
+  test("a failed Ask RGE call logs the error class only, never its message", async () => {
+    const s = await seed();
+    const secret = "Handled commercial litigation for six years at Example Current Employer LLP";
+    setTestGenerate(model(new RangeError(secret)));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await asMember(f.recA, () => askRge(s.draftId, "Explain this draft.", []));
+      expect(r.ok).toBe(false);
+      expect(spy).toHaveBeenCalled();
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(secret);
+      expect(JSON.stringify(spy.mock.calls)).toContain("RangeError");
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe("applyAskSuggestion", () => {

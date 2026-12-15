@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import {
   agencySettings,
@@ -788,5 +788,120 @@ describe("draftProspect", () => {
     expect(s.versions).toHaveLength(0);
     const usage = await asOwner(db, (tx) => tx.select().from(aiUsage).where(and(eq(aiUsage.userId, a.recruiterId))));
     expect(usage.map((u) => u.purpose).sort()).toEqual(["draft_check", "drafting"]);
+  });
+
+  describe("state that changes while the model is writing", () => {
+    /** Runs `change` against the database during the first compose call, then answers with goodOut. */
+    const during = (ctx: Ctx, change: () => Promise<unknown>) => {
+      let done = false;
+      const inner = scripted([goodOut(ctx)]);
+      return (async (args: Parameters<GenerateFn>[0]) => {
+        if (!done && args.model === MODELS.draft) {
+          done = true;
+          await change();
+        }
+        return inner(args);
+      }) as GenerateFn;
+    };
+    const setMpc = (ctx: Ctx, values: Partial<typeof mpcs.$inferInsert>) =>
+      asOwner(db, (tx) => tx.update(mpcs).set(values).where(eq(mpcs.id, ctx.mpcId)));
+
+    test("an MPC paused during drafting waits with the draft queued and nothing written", async () => {
+      const ctx = await setup();
+      expect(await run(ctx, during(ctx, () => setMpc(ctx, { status: "paused" })))).toBe("waiting");
+      const s = await state(ctx);
+      expect(s.draft.status).toBe("queued");
+      expect(s.versions).toHaveLength(0);
+      expect(s.prospect.status).toBe("open");
+      expect(s.ledger).toHaveLength(0);
+    });
+
+    test("an MPC removed or placed during drafting dismisses the prospect and deletes the draft", async () => {
+      for (const status of ["removed", "placed"] as const) {
+        const ctx = await setup();
+        expect(await run(ctx, during(ctx, () => setMpc(ctx, { status })))).toBe("dismissed");
+        const s = await state(ctx);
+        expect(s.draft).toBeUndefined();
+        expect(s.prospect.status).toBe("dismissed");
+        expect(s.ledger).toHaveLength(0);
+      }
+    });
+
+    test("auto approval follows the MPC's approval mode at write time", async () => {
+      const on = await setup();
+      expect(await run(on, during(on, () => setMpc(on, { approvalMode: "auto" })))).toBe("approved");
+      expect((await state(on)).draft.autoApproved).toBe(true);
+
+      const off = await setup({ mpc: { approvalMode: "auto" } });
+      expect(await run(off, during(off, () => setMpc(off, { approvalMode: "manual" })))).toBe("pending");
+      const s = await state(off);
+      expect(s.draft.status).toBe("pending");
+      expect(s.decisions).toHaveLength(0);
+
+      const agencyOff = await setup({ settings: { approvalMode: "auto" } });
+      const turnOff = () =>
+        asOwner(db, (tx) =>
+          tx.update(agencySettings).set({ values: { postalAddress: POSTAL, approvalMode: "manual" } }).where(eq(agencySettings.agencyId, a.id)),
+        );
+      expect(await run(agencyOff, during(agencyOff, turnOff))).toBe("pending");
+    });
+
+    test("an MPC reassigned during drafting waits and the draft moves to the new owner, still queued", async () => {
+      const ctx = await setup();
+      expect(await run(ctx, during(ctx, () => setMpc(ctx, { ownerUserId: a.recruiter2Id })))).toBe("waiting");
+      const s = await state(ctx);
+      expect(s.draft.status).toBe("queued");
+      expect(s.draft.ownerUserId).toBe(a.recruiter2Id);
+      expect(s.versions).toHaveLength(0);
+      expect(s.ledger).toHaveLength(0);
+    });
+
+    test("a prospect that left the clean and flagged buckets or is no longer open is not drafted", async () => {
+      const moved = await setup();
+      const toResearch = () =>
+        asOwner(db, (tx) =>
+          tx.update(prospects).set({ bucket: "needs_research", codes: ["posting_gone"] }).where(eq(prospects.id, moved.prospectId)),
+        );
+      expect(await run(moved, during(moved, toResearch))).toBe("dismissed");
+      let s = await state(moved);
+      expect(s.draft).toBeUndefined();
+      // The prospect is left as research set it.
+      expect(s.prospect).toMatchObject({ status: "open", bucket: "needs_research", codes: ["posting_gone"] });
+      expect(s.versions).toHaveLength(0);
+
+      const closed = await setup();
+      const dismissIt = () => asOwner(db, (tx) => tx.update(prospects).set({ status: "dismissed" }).where(eq(prospects.id, closed.prospectId)));
+      expect(await run(closed, during(closed, dismissIt))).toBe("dismissed");
+      s = await state(closed);
+      expect(s.draft).toBeUndefined();
+      expect(s.ledger).toHaveLength(0);
+    });
+  });
+
+  test("a prospect research moved out of the clean and flagged buckets is not drafted and is left alone", async () => {
+    const ctx = await setup();
+    await asOwner(db, (tx) =>
+      tx.update(prospects).set({ bucket: "needs_research", codes: ["posting_gone"] }).where(eq(prospects.id, ctx.prospectId)),
+    );
+    const gen = scripted([goodOut(ctx)]);
+    expect(await run(ctx, gen)).toBe("dismissed");
+    const s = await state(ctx);
+    expect(s.draft).toBeUndefined();
+    expect(s.prospect).toMatchObject({ status: "open", bucket: "needs_research", codes: ["posting_gone"] });
+    expect(gen.calls).toHaveLength(0);
+  });
+
+  test("a failed model call logs the error class only, never its message", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ctx = await setup();
+      const secret = "Handled commercial litigation for six years at Example Current Employer LLP";
+      expect(await run(ctx, scripted([new TypeError(secret)]))).toBe("retry");
+      expect(spy).toHaveBeenCalled();
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(secret);
+      expect(JSON.stringify(spy.mock.calls)).toContain("TypeError");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

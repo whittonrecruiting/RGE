@@ -185,6 +185,24 @@ for (const vp of [
   });
 }
 
+for (const vp of [
+  { w: 390, h: 844, name: "phone" },
+  { w: 1440, h: 900, name: "desktop" },
+]) {
+  test(`a manager who does not own the MPC is not offered Auto on ${vp.name}`, async ({ page }) => {
+    await page.setViewportSize({ width: vp.w, height: vp.h });
+    await page.goto("/dev/mpc-profile?view=manager");
+    const select = page.getByLabel("Approval mode");
+    await select.scrollIntoViewIfNeeded();
+    const auto = select.locator('option[value="auto"]');
+    await expect(auto).toBeDisabled();
+    await expect(auto).toHaveText("Auto (owner only)");
+    await expect(page.getByText("Only the recruiter who owns this MPC can turn on Auto.")).toBeVisible();
+    await expect(select.locator('option[value="manual"]')).toBeEnabled();
+    expect(await overflowReport(page)).toEqual(FITS);
+  });
+}
+
 test("approval mode is hidden from teammates who cannot edit", async ({ page }) => {
   await page.goto("/dev/mpc-profile?view=readonly");
   await expect(page.getByLabel("Approval mode")).toHaveCount(0);

@@ -12,7 +12,8 @@ import { can } from "@/lib/permissions";
 import { APPROVAL_AUTO_WARNING } from "@/lib/settings-defaults";
 import { contentHash } from "./content";
 import { currentVersion, lockDraft, versionContent, type DraftRow, type VersionRow } from "./draft-data";
-import { DECISION_LIMIT, DRAFT_CHANGED, DRAFT_NOT_FOUND, NOT_DRAFT_OWNER, NOT_WAITING } from "./types";
+import { newRecheckCache, recheckDraft, type RecheckCache } from "./recheck";
+import { AUTO_OWNER_ONLY, DECISION_LIMIT, DRAFT_CHANGED, DRAFT_NOT_FOUND, MPC_INACTIVE, NOT_DRAFT_OWNER, NOT_WAITING } from "./types";
 
 export type DecisionResult = { ok: true } | { ok: false; error: string };
 
@@ -34,6 +35,39 @@ function unchanged(v: VersionRow | undefined, hash: string): v is VersionRow {
 }
 
 type Ctx = { member: Member; now: Date; own: string[] | null };
+
+/** A removed or placed MPC's drafts are never approved. */
+const inactive = (status: string | undefined) => status === undefined || status === "removed" || status === "placed";
+
+/** The statuses of the given MPCs, by id. */
+async function mpcStatuses(tx: Tx, ids: string[]): Promise<Map<string, string>> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return new Map();
+  const rows = await tx.select({ id: mpcs.id, status: mpcs.status }).from(mpcs).where(inArray(mpcs.id, unique));
+  return new Map(rows.map((r) => [r.id, r.status]));
+}
+
+/**
+ * The approve-time re-check (the draft guard against the data on file now). A draft that fails
+ * is held with the guard's first problem and never approved. Returns that problem, or null.
+ */
+async function recheckOrHold(tx: Tx, d: DraftRow, v: VersionRow, cache: RecheckCache): Promise<string | null> {
+  const r = await recheckDraft(tx, d, { version: v, cache });
+  if (r.ok) return null;
+  await tx
+    .update(drafts)
+    .set({
+      status: "held",
+      heldReason: r.problem,
+      approvedVersionId: null,
+      autoApproved: false,
+      leasedUntil: null,
+      nextAttemptAt: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(drafts.id, d.id));
+  return r.problem;
+}
 
 /** Writes the decision row, updates the draft, and records the ledger event for approve and deny. */
 async function applyDecision(tx: Tx, ctx: Ctx, d: DraftRow, v: VersionRow, decision: "approve" | "deny" | "undo"): Promise<void> {
@@ -100,13 +134,18 @@ async function decideOne(
 /**
  * Approves the exact version the recruiter reviewed. Refused unless the draft is pending, the
  * member owns its MPC, and the current version's stored hash equals both the hash recomputed from
- * its stored content and the hash the client sent. Flagged drafts are allowed here.
+ * its stored content and the hash the client sent. Flagged drafts are allowed here. Refused for a
+ * removed or placed MPC. The draft guard runs again against the data on file now; a draft that
+ * fails it is held with the guard's first problem, which is also the refusal.
  */
 export async function approveDraft(draftId: string, hash: string): Promise<DecisionResult> {
   return decideOne(draftId, async (tx, ctx, d) => {
     if (d.status !== "pending") return fail(NOT_WAITING);
+    if (inactive((await mpcStatuses(tx, [d.mpcId])).get(d.mpcId))) return fail(MPC_INACTIVE);
     const v = await currentVersion(tx, d);
     if (!unchanged(v, hash)) return fail(DRAFT_CHANGED);
+    const problem = await recheckOrHold(tx, d, v, newRecheckCache());
+    if (problem) return fail(problem);
     await applyDecision(tx, ctx, d, v, "approve");
     return { ok: true };
   });
@@ -161,8 +200,9 @@ async function versionsOf(tx: Tx, rows: DraftRow[]): Promise<Map<string, Version
 }
 
 /**
- * Approves the listed drafts that are pending, clean (not flagged), owned by the member and
- * unchanged since the list was shown. Every other item, including duplicates and unknown ids,
+ * Approves the listed drafts that are pending, clean (not flagged), owned by the member, on an MPC
+ * that is not removed or placed, unchanged since the list was shown, and still passing the draft
+ * guard (a draft that fails it is held). Every other item, including duplicates and unknown ids,
  * counts as skipped. One transaction; at most 200 items.
  */
 export async function approveAll(
@@ -175,14 +215,21 @@ export async function approveAll(
   const approved = await withAgency(member.agencyId, async (tx) => {
     const locked = await lockMany(tx, ids);
     const versions = await versionsOf(tx, [...locked.values()]);
+    const statuses = await mpcStatuses(tx, [...locked.values()].map((d) => d.mpcId));
+    const cache = newRecheckCache();
     const ctx: Ctx = { member, now: new Date(), own: null };
     let n = 0;
     for (const item of items) {
       const d = isUuid(item?.draftId) ? locked.get(item.draftId) : undefined;
       if (!d || d.status !== "pending" || d.flagged) continue;
       if (!can(member, "draft.decide", { ownerUserId: d.ownerUserId })) continue;
+      if (inactive(statuses.get(d.mpcId))) continue;
       const v = d.currentVersionId ? versions.get(d.currentVersionId) : undefined;
       if (!unchanged(v, item.hash)) continue;
+      if (await recheckOrHold(tx, d, v, cache)) {
+        locked.set(d.id, { ...d, status: "held" });
+        continue;
+      }
       await applyDecision(tx, ctx, d, v, "approve");
       locked.set(d.id, { ...d, status: "approved" });
       n++;
@@ -229,8 +276,9 @@ export async function denyAll(
 
 /**
  * Sets an MPC's approval mode: "manual", "auto", or null to follow the agency setting. Uses
- * mpc.edit. Setting auto requires confirmed === true; otherwise the error is the warning text the
- * recruiter must confirm.
+ * mpc.edit. Only the MPC's owner may turn on auto (draft.decide): the warning is theirs to accept,
+ * because the email goes out from their inbox. Setting auto requires confirmed === true; otherwise
+ * the error is the warning text the recruiter must confirm.
  */
 export async function setMpcApprovalMode(
   mpcId: string,
@@ -244,6 +292,7 @@ export async function setMpcApprovalMode(
     const [mpc] = await tx.select({ ownerUserId: mpcs.ownerUserId }).from(mpcs).where(eq(mpcs.id, mpcId)).for("update");
     if (!mpc) return fail(MPC_NOT_FOUND);
     if (!can(member, "mpc.edit", { ownerUserId: mpc.ownerUserId })) return fail(MPC_NOT_YOURS);
+    if (mode === "auto" && !can(member, "draft.decide", { ownerUserId: mpc.ownerUserId })) return fail(AUTO_OWNER_ONLY);
     if (mode === "auto" && confirmed !== true) return fail(APPROVAL_AUTO_WARNING);
     await tx.update(mpcs).set({ approvalMode: mode, updatedAt: new Date() }).where(eq(mpcs.id, mpcId));
     return { ok: true };

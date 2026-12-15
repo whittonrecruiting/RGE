@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { agencies, memberships, mpcs, users } from "@/db/schema";
 import { withAgency } from "@/db/with-agency";
 import { requireMember, type Member, type Role } from "@/lib/auth";
+import { moveMpcDrafts } from "@/lib/drafting/owner-change";
 import { can } from "@/lib/permissions";
 import { ClerkNotFoundError, getTeamClerk } from "./clerk-client";
 
@@ -152,10 +153,18 @@ export async function removeMember(membershipId: string): Promise<TeamResult> {
         .update(memberships)
         .set({ status: "removed", updatedAt: new Date() })
         .where(eq(memberships.id, target.id));
-      await tx
+      const moved = await tx
         .update(mpcs)
         .set({ ownerUserId: owner.userId, updatedAt: new Date() })
-        .where(and(eq(mpcs.agencyId, member.agencyId), eq(mpcs.ownerUserId, target.userId)));
+        .where(and(eq(mpcs.agencyId, member.agencyId), eq(mpcs.ownerUserId, target.userId)))
+        .returning({ id: mpcs.id });
+      // The drafts follow their MPCs; pending and approved ones are drafted again from the Owner's inbox.
+      await moveMpcDrafts(tx, {
+        agencyId: member.agencyId,
+        mpcIds: moved.map((m) => m.id),
+        newOwnerUserId: owner.userId,
+        actingUserId: member.userId,
+      });
     });
   } catch (err) {
     // The transaction rolled back as a whole; a retry finishes it (Clerk not-found counts as success).
