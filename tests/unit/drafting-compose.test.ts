@@ -141,6 +141,19 @@ describe("composeParts", () => {
     expect(await composeParts(input({ restricted: ["experience"] }), { generate: fakeGenerate(good) })).toBeNull();
   });
 
+  test("composeParts reports why it returned null", async () => {
+    const reasons: string[] = [];
+    const onReject = (r: string) => reasons.push(r);
+    await composeParts(input(), { generate: fakeGenerate({ ...good, bullets: good.bullets.slice(0, 2) }), onReject });
+    await composeParts(input(), { generate: fakeGenerate({ ...good, background: "twenty years of tax work" }), onReject });
+    await composeParts(input({ restricted: ["experience"] }), { generate: fakeGenerate(good), onReject });
+    expect(reasons).toEqual([
+      "Only 2 bullets passed the checks.",
+      expect.stringContaining("background phrase"),
+      "The background phrase mentions a restricted term.",
+    ]);
+  });
+
   test("composeParts returns null when the background fails the guard", async () => {
     const r = await composeParts(input(), { generate: fakeGenerate({ ...good, background: "twenty years of tax work" }) });
     expect(r).toBeNull();

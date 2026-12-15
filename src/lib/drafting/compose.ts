@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { checkBullet, restrictedTerm } from "@/lib/mpc/pitch-guard";
-import { backgroundPasses, screenBullets, type PitchBullet, type PitchFact } from "@/lib/ai/sample-pitch";
+import { checkBackground, checkBullet, restrictedTerm } from "@/lib/mpc/pitch-guard";
+import { screenBullets, type PitchBullet, type PitchFact } from "@/lib/ai/sample-pitch";
 import { MODELS, type AiUsage, type GenerateFn } from "@/lib/ai/models";
 import type { DraftKind, DraftParts } from "./types";
 
@@ -48,7 +48,13 @@ export type ComposeInput = {
   restricted?: string[];
 };
 
-type Deps = { generate: GenerateFn; onUsage?: (usage: AiUsage) => void; abortSignal?: AbortSignal };
+type Deps = {
+  generate: GenerateFn;
+  onUsage?: (usage: AiUsage) => void;
+  abortSignal?: AbortSignal;
+  /** Called with a plain reason when composeParts returns null. */
+  onReject?: (reason: string) => void;
+};
 
 export const composeSchema = z.object({
   background: z
@@ -185,11 +191,22 @@ export async function composeParts(input: ComposeInput, deps: Deps): Promise<Dra
     }
   }
 
-  if (!POSITIONS.every((p) => final.has(p))) return null;
+  if (!POSITIONS.every((p) => final.has(p))) {
+    const n = final.size;
+    deps.onReject?.(`Only ${n} ${n === 1 ? "bullet" : "bullets"} passed the checks.`);
+    return null;
+  }
   const bullets = POSITIONS.map((p) => final.get(p)!);
   // A kept bullet's fact may not be in the choosing list; its own (already guarded) text stands in.
   const texts = bullets.map((b) => factText.get(b.factId) ?? b.text);
-  if (!out.background || !backgroundPasses(out.background, texts, restricted)) return null;
+  const bgProblem = !out.background
+    ? "The background phrase is missing."
+    : (checkBackground(out.background, texts) ??
+      (restrictedTerm(out.background, restricted) ? "The background phrase mentions a restricted term." : null));
+  if (bgProblem) {
+    deps.onReject?.(bgProblem);
+    return null;
+  }
   return { background: out.background, bullets };
 }
 

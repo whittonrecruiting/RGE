@@ -50,6 +50,47 @@ export function hiringLanguage(text: string): string | null {
 
 const SUBJECT_MONEY = [/\$\s?\d/, /\b\d[\d,.]*\s?k\b/i, /\b\d{2,3},\d{3}\b/, /\b\d{5,}\b/];
 
+const SUBJECT_MISMATCH = "The subject does not match the role.";
+
+/** Style, pay, work authorization and restricted-term problems in the subject or the email body. */
+function textProblems(label: "subject" | "email", text: string, ctx: GuardContext): string[] {
+  const out: string[] = [];
+  const add = (p: string) => {
+    if (!out.includes(p)) out.push(p);
+  };
+  if (text.includes(EM_DASH)) add(`Remove em dashes from the ${label}.`);
+  if (EMOJI.test(text)) add(`Remove emojis from the ${label}.`);
+  if (BOLD.test(text)) add(`Remove bold text from the ${label}.`);
+  if (LINK.test(text)) add(`Remove links from the ${label}.`);
+  if (PAY.some((p) => p.test(text))) add(`Leave pay out of the ${label}.`);
+  if (WORK_AUTH.test(text)) add(`Leave visa and work authorization out of the ${label}.`);
+  // A dollar figure or a "180k" in the subject is a posting salary. Bullets may cite money, so the body relies on PAY.
+  if (label === "subject" && SUBJECT_MONEY.some((m) => m.test(text))) add("Leave pay out of the subject.");
+  const term = restrictedTerm(text, ctx.restricted);
+  if (term) add(`The ${label} mentions a restricted term: ${term.trim()}.`);
+  return out;
+}
+
+const subjectHiring = (subject: string): string | null => {
+  const hit = hiringLanguage(subject);
+  return hit ? `The subject implies the company is hiring: ${hit}.` : null;
+};
+
+/**
+ * Every guard problem that depends on the subject alone, in checkDraft's order. The subject is
+ * fixed by the posting title or headline role, so a problem here fails every drafting attempt.
+ */
+export function subjectProblems(subject: string, ctx: GuardContext): string[] {
+  const out: string[] = [];
+  if (subject !== ctx.expectedSubject) out.push(SUBJECT_MISMATCH);
+  out.push(...textProblems("subject", subject, ctx));
+  if (ctx.kind === "speculative") {
+    const hit = subjectHiring(subject);
+    if (hit) out.push(hit);
+  }
+  return out;
+}
+
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
 /** Sentences of 6 or more words from the research text, normalized for comparison. */
@@ -87,7 +128,7 @@ export function checkDraft(content: DraftContent, parts: DraftParts, ctx: GuardC
   else if (content.body !== filled.body) add("The email does not match the pitch template.");
 
   // 2. Subject.
-  if (content.subject !== ctx.expectedSubject) add("The subject does not match the role.");
+  if (content.subject !== ctx.expectedSubject) add(SUBJECT_MISMATCH);
 
   // 3. Bullets.
   const seen = new Set<string>();
@@ -110,22 +151,8 @@ export function checkDraft(content: DraftContent, parts: DraftParts, ctx: GuardC
   if (bg) add(bg);
 
   // 5 to 7. Subject and body.
-  const fields: [string, string][] = [
-    ["subject", content.subject],
-    ["email", content.body],
-  ];
-  for (const [label, text] of fields) {
-    if (text.includes(EM_DASH)) add(`Remove em dashes from the ${label}.`);
-    if (EMOJI.test(text)) add(`Remove emojis from the ${label}.`);
-    if (BOLD.test(text)) add(`Remove bold text from the ${label}.`);
-    if (LINK.test(text)) add(`Remove links from the ${label}.`);
-    if (PAY.some((p) => p.test(text))) add(`Leave pay out of the ${label}.`);
-    if (WORK_AUTH.test(text)) add(`Leave visa and work authorization out of the ${label}.`);
-    // A dollar figure or a "180k" in the subject is a posting salary. Bullets may cite money, so the body relies on PAY.
-    if (label === "subject" && SUBJECT_MONEY.some((m) => m.test(text))) add("Leave pay out of the subject.");
-    const term = restrictedTerm(text, ctx.restricted);
-    if (term) add(`The ${label} mentions a restricted term: ${term.trim()}.`);
-  }
+  for (const p of textProblems("subject", content.subject, ctx)) add(p);
+  for (const p of textProblems("email", content.body, ctx)) add(p);
 
   // 8. Research text copied in.
   const copied = forbiddenSentences(ctx.forbiddenText);
@@ -136,8 +163,8 @@ export function checkDraft(content: DraftContent, parts: DraftParts, ctx: GuardC
   // 9. Speculative pitches never claim or imply hiring. The template text is checked with the bullet
   // slots blanked, never by matching lines of the draft. A bullet may use a hiring word only when its own fact does.
   if (ctx.kind === "speculative") {
-    const inSubject = hiringLanguage(content.subject);
-    if (inSubject) add(`The subject implies the company is hiring: ${inSubject}.`);
+    const inSubject = subjectHiring(content.subject);
+    if (inSubject) add(inSubject);
     const shell = fillTemplate(ctx.template, {
       firstName: ctx.firstName,
       location: ctx.location,

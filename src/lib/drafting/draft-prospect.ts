@@ -25,7 +25,7 @@ import { strongFactsMessage } from "@/lib/mpc/pitch-guard";
 import { STRONG_FACT_STATUSES } from "@/lib/mpc/queries";
 import { getSettings } from "@/lib/settings/get";
 import { chooseBullets, composeParts, impliesHiring, type Position, type SavedBullet } from "./compose";
-import { checkDraft, type GuardContext } from "./guard";
+import { checkDraft, subjectProblems, type GuardContext } from "./guard";
 import { advertisedSubject, firstNameOf, renderDraft, speculativeSubject } from "./render";
 import type { DraftContent, DraftKind, DraftParts } from "./types";
 import { writeVersion } from "./versions";
@@ -285,12 +285,7 @@ export async function draftProspect(agencyId: string, draftId: string, deps: Dra
 
   // The subject is fixed by the posting title or the headline role, so a subject that fails the
   // guard fails every attempt: hold it without a paid call.
-  const probe = checkDraft(
-    { inboxId: L.inbox.id, toEmail: L.contactEmail, subject, body: "", signatureHtml: null, postalAddress, optOut: settings.templates.optOut },
-    { background: "", bullets: [] },
-    ctx,
-  );
-  const subjectProblem = probe.ok ? undefined : probe.problems.find((p) => /\bsubject\b/.test(p));
+  const subjectProblem = subjectProblems(subject, ctx)[0];
   if (subjectProblem) return hold(agencyId, draftId, subjectProblem, L, null);
 
   const usages: UsageRow[] = [];
@@ -305,6 +300,7 @@ export async function draftProspect(agencyId: string, draftId: string, deps: Dra
 
   const attempt = async (useSaved: boolean): Promise<Attempt> => {
     const { kept, open } = useSaved ? chooseBullets(L.saved, factMap, L.restricted) : { kept: new Map(), open: [1, 2, 3] as Position[] };
+    let rejected: string | null = null;
     const parts = await metered("drafting", MODELS.draft, (onUsage) =>
       composeParts(
         {
@@ -319,10 +315,10 @@ export async function draftProspect(agencyId: string, draftId: string, deps: Dra
           facts: L.facts,
           restricted: L.restricted,
         },
-        { generate: deps.generate, onUsage, abortSignal: deps.abortSignal },
+        { generate: deps.generate, onUsage, abortSignal: deps.abortSignal, onReject: (reason) => (rejected = reason) },
       ),
     );
-    if (!parts) return { ok: false, problem: BULLETS_FAILED };
+    if (!parts) return { ok: false, problem: rejected ?? BULLETS_FAILED };
     const rendered = renderDraft({
       template,
       kind: L.kind,
@@ -422,7 +418,7 @@ export async function draftProspect(agencyId: string, draftId: string, deps: Dra
     await recordEvents(
       tx,
       agencyId,
-      [{ ...base, type: "approved", dedupeKey: `draft:${draftId}:approved:${decision!.id}`, note: "auto" }],
+      [{ ...base, type: "approved", dedupeKey: `decision:${decision!.id}`, note: "auto" }],
       { ownDomains: own },
     );
     return "approved";
