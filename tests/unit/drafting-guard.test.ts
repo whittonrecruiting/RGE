@@ -156,7 +156,7 @@ describe("checkDraft", () => {
     expect(problemsFor({ toEmail: "dana@other.org" })).toContain("The recipient is not on the company's domain.");
     expect(problemsFor({ toEmail: "dana@notexample.com" })).toContain("The recipient is not on the company's domain.");
     expect(problemsFor({ toEmail: "dana@mail.example.com" })).toEqual([]);
-    expect(problemsFor({ toEmail: "dana" })).toContain("The recipient is not on the company's domain.");
+    expect(problemsFor({ toEmail: "dana" })).toContain("The recipient must be one work email address.");
   });
 
   test("a blank postal address or opt-out line fails", () => {
@@ -170,7 +170,65 @@ describe("checkDraft", () => {
   });
 });
 
+describe("checkDraft fix round 1", () => {
+  const spec = (parts: DraftParts, over: Partial<DraftContent> = {}, ctxOver: Partial<GuardContext> = {}) =>
+    problemsFor(over, ctxOver, parts, "speculative");
+  const hiringFacts = new Map([...facts, ["f5", "Led hiring and training for 5 paralegals"], ["f6", "Won 12 coverage motions"]]);
+
+  test("bypass A: a background containing a bullet's text cannot hide hiring language", () => {
+    const bad = { ...baseParts, background: "Led the claims litigation team, hiring now" };
+    expect(spec(bad).some((p) => p.includes("implies the company is hiring"))).toBe(true);
+  });
+  test("bypass B: a bullet that is a template fragment cannot hide the background line", () => {
+    const parts: DraftParts = {
+      background: "trial work, your firm is hiring now",
+      bullets: [{ factId: "f1", text: "Won 12 coverage motions" }, { factId: "f2", text: "Managed 40 active matters" }, { factId: "f4", text: "Led the claims litigation team" }],
+    };
+    expect(spec(parts).some((p) => p.includes("implies the company is hiring"))).toBe(true);
+    const frag = { ...parts, bullets: [{ factId: "f1", text: "I'm working with a" }, parts.bullets[1], parts.bullets[2]] };
+    expect(spec(frag).some((p) => p.includes("implies the company is hiring"))).toBe(true);
+  });
+  test("bypass C: a bullet saying the firm is hiring fails unless its fact says it", () => {
+    const f = new Map(facts).set("f3", "Hired and trained 5 paralegals");
+    const bad: DraftParts = { ...baseParts, bullets: [baseParts.bullets[0], baseParts.bullets[1], { factId: "f4", text: "Your firm is hiring now" }] };
+    expect(spec(bad, {}, { facts: f }).some((p) => p.includes("A bullet implies the company is hiring"))).toBe(true);
+    const ok: DraftParts = { ...baseParts, bullets: [baseParts.bullets[0], baseParts.bullets[1], { factId: "f5", text: "Led hiring and training for 5 paralegals" }] };
+    expect(spec(ok, {}, { facts: hiringFacts })).toEqual([]);
+  });
+
+  test("text appended after the last bullet fails the shape check", () => {
+    const b = contentFor(baseParts, ctxFor("advertised")).body;
+    expect(problemsFor({ body: b + "\nP.S. call me" })).toContain("The email does not match the pitch template.");
+  });
+  test("the recipient must be one address; an uppercase domain passes", () => {
+    for (const to of ["a@example.com, b@example.com", "a@example.com b@example.com", "a@b@example.com", "a@example.com;b@example.com"]) {
+      expect(problemsFor({ toEmail: to })).toContain("The recipient must be one work email address.");
+    }
+    expect(problemsFor({ toEmail: "dana@EXAMPLE.COM" })).toEqual([]);
+  });
+  test("bare salary numbers in the subject fail", () => {
+    for (const subj of ["Associate 150,000?", "Associate 180000?"]) {
+      expect(problemsFor({ subject: subj }, { expectedSubject: subj })).toContain("Leave pay out of the subject.");
+    }
+  });
+  test("a decimal point does not split a forbidden sentence", () => {
+    const why = "Raised 3.5 million for the new litigation group";
+    const b = contentFor(baseParts, ctxFor("advertised")).body;
+    expect(problemsFor({ body: b + "\nraised 3.5 million for the new litigation group" }, { forbiddenText: [why] })).toContain(
+      "The email copies research text about the company or contact.",
+    );
+  });
+  test("zero-width characters and hyphens do not hide hiring language", () => {
+    const bad = { ...baseParts, background: "trial work, we are hir\u200Bing" };
+    expect(spec(bad).some((p) => p.includes("implies the company is hiring"))).toBe(true);
+  });
+});
+
 describe("hiringLanguage", () => {
+  test("zero-width characters and hyphens", () => {
+    expect(hiringLanguage("hir\u200Bing")).toBe("hiring");
+    expect(hiringLanguage("looking-for talent")).toBe("looking for");
+  });
   test.each([
     ["we are hiring now", "hiring"],
     ["Your Search for counsel", "your search"],

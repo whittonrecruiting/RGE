@@ -29,17 +29,26 @@ const HIRING_PHRASES = [
 ];
 const HIRING = HIRING_PHRASES.map((p) => ({ phrase: p, re: new RegExp(`(?<![\\p{L}\\p{N}])${p.replace(/ /g, "\\s+")}(?![\\p{L}\\p{N}])`, "iu") }));
 
-/** The first hiring phrase in the text, as written there (case kept, whitespace collapsed), or null. */
-export function hiringLanguage(text: string): string | null {
-  let best: { index: number; found: string } | null = null;
+/** Zero-width characters dropped and hyphens read as spaces, so "hir\u200Bing" and "looking-for" still match. */
+const flatten = (text: string) => text.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/-/g, " ");
+
+/** Every hiring phrase in the text, in order, lowercase with whitespace collapsed. */
+function hiringPhrases(text: string): string[] {
+  const t = flatten(text);
+  const found: { index: number; phrase: string }[] = [];
   for (const { re } of HIRING) {
-    const m = re.exec(text);
-    if (m && (best === null || m.index < best.index)) best = { index: m.index, found: m[0].replace(/\s+/g, " ") };
+    const m = new RegExp(re.source, "giu");
+    for (const hit of t.matchAll(m)) found.push({ index: hit.index ?? 0, phrase: hit[0].toLowerCase().replace(/\s+/g, " ") });
   }
-  return best?.found ?? null;
+  return found.sort((a, b) => a.index - b.index).map((f) => f.phrase);
 }
 
-const SUBJECT_MONEY = [/\$\s?\d/, /\b\d[\d,.]*\s?k\b/i];
+/** The first hiring phrase in the text (lowercase, whitespace collapsed), or null. */
+export function hiringLanguage(text: string): string | null {
+  return hiringPhrases(text)[0] ?? null;
+}
+
+const SUBJECT_MONEY = [/\$\s?\d/, /\b\d[\d,.]*\s?k\b/i, /\b\d{2,3},\d{3}\b/, /\b\d{5,}\b/];
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
@@ -47,7 +56,7 @@ const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 function forbiddenSentences(texts: string[]): string[] {
   const out: string[] = [];
   for (const t of texts) {
-    for (const s of t.split(/[.!?;\n]+/)) {
+    for (const s of t.split(/[.!?]+(?=\s|$)|[;\n]+/)) {
       const n = norm(s);
       if (n.split(" ").filter(Boolean).length >= 6) out.push(n);
     }
@@ -124,22 +133,32 @@ export function checkDraft(content: DraftContent, parts: DraftParts, ctx: GuardC
     add("The email copies research text about the company or contact.");
   }
 
-  // 9. Speculative pitches never claim or imply hiring. Bullet lines are fact-backed and exempt.
+  // 9. Speculative pitches never claim or imply hiring. The template text is checked with the bullet
+  // slots blanked, never by matching lines of the draft. A bullet may use a hiring word only when its own fact does.
   if (ctx.kind === "speculative") {
-    const bulletTexts = parts.bullets.map((b) => b.text).filter((t) => t.trim() !== "");
-    const body = content.body
-      .split("\n")
-      .filter((line) => !bulletTexts.some((t) => line.includes(t)))
-      .join("\n");
     const inSubject = hiringLanguage(content.subject);
-    if (inSubject) add(`The subject implies the company is hiring: ${inSubject.toLowerCase()}.`);
-    const inBody = hiringLanguage(body);
-    if (inBody) add(`The email implies the company is hiring: ${inBody.toLowerCase()}.`);
+    if (inSubject) add(`The subject implies the company is hiring: ${inSubject}.`);
+    const shell = fillTemplate(ctx.template, {
+      firstName: ctx.firstName,
+      location: ctx.location,
+      roleType: ctx.roleType,
+      background: parts.background,
+      bullets: ["", "", ""],
+    });
+    const inBody = shell.ok ? hiringLanguage(shell.body) : null;
+    if (inBody) add(`The email implies the company is hiring: ${inBody}.`);
+    for (const b of parts.bullets) {
+      const allowed = new Set(hiringPhrases(ctx.facts.get(b.factId) ?? ""));
+      const bad = hiringPhrases(b.text).find((p) => !allowed.has(p));
+      if (bad) add(`A bullet implies the company is hiring: ${bad}.`);
+    }
   }
 
   // 10. Recipient.
-  const domain = domainOf(content.toEmail);
-  if (domain !== "" && isFreemail(domain)) add("The recipient must be a work email.");
+  const to = content.toEmail;
+  const domain = domainOf(to);
+  if (/[,;\s<>]/.test(to) || to.split("@").length !== 2 || to.startsWith("@")) add("The recipient must be one work email address.");
+  else if (domain !== "" && isFreemail(domain)) add("The recipient must be a work email.");
   else if (domain === "" || !ctx.companyDomains.some((d) => domainMatches(domain, d.trim().toLowerCase()))) {
     add("The recipient is not on the company's domain.");
   }
