@@ -97,6 +97,7 @@ export function EmailPreview({ to, subject, html }: { to: string; subject: strin
         <iframe
           title={`Email to ${to}`}
           sandbox=""
+          referrerPolicy="no-referrer"
           srcDoc={frameDocument(html)}
           className="block w-full border-0 bg-white"
           style={{ height }}

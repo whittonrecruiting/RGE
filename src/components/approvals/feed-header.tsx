@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { FeedFilter, FeedView } from "@/lib/drafting/queries";
+import type { FeedFilter } from "@/lib/drafting/queries";
 
 const FILTERS: { value: FeedFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -16,7 +16,7 @@ export function feedDate(day: string): string {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** Date, counts, filter chips, and the amber banner when drafting is blocked. */
+/** Date, counts (live from the cards on screen), filter chips, and the amber banner when drafting is blocked. */
 export function FeedHeader({
   basePath,
   today,
@@ -26,14 +26,14 @@ export function FeedHeader({
 }: {
   basePath: string;
   today: string;
-  counts: FeedView["counts"];
+  counts: { pending: number; flagged: number; denied: number };
   filter: FeedFilter;
   blocked: string | null;
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <p className="text-sm text-text-soft [overflow-wrap:anywhere]">
-        {feedDate(today)} · <span className="font-semibold text-gold">{plural(counts.pending, "draft", "drafts")}</span> · {counts.deniedToday} denied ·{" "}
+        {feedDate(today)} · <span className="font-semibold text-gold">{plural(counts.pending, "draft", "drafts")}</span> · {counts.denied} denied ·{" "}
         <span className="font-semibold text-gold">{counts.flagged} need your call</span>
       </p>
       <nav aria-label="Filter" className="flex flex-wrap gap-2">

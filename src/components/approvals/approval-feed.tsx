@@ -6,6 +6,7 @@ import type { FeedCard, FeedFilter, FeedView } from "@/lib/drafting/queries";
 import { AskPanel } from "./ask-panel";
 import { BottomBar } from "./bottom-bar";
 import { DraftCard } from "./draft-card";
+import { liveCounts } from "./feed-counts";
 import { FeedHeader } from "./feed-header";
 import { FeedKeys, type FeedKey } from "./feed-keys";
 import { HeldList } from "./held-list";
@@ -163,7 +164,7 @@ export function ApprovalFeed({ basePath, view, filter, actions }: Props) {
     if (key === "previous") return moveFocus(-1);
     if (!focused || confirmDeny) return;
     if (key === "approve") approve(focused);
-    else if (key === "deny") deny(focused);
+    else if (key === "deny" && focused.status === "pending") deny(focused);
     else if (key === "more" && focused.status !== "denied") toggleMore(focused.draftId);
   }
 
@@ -176,7 +177,7 @@ export function ApprovalFeed({ basePath, view, filter, actions }: Props) {
   const total = view.counts.pending + view.counts.approvedToday + view.counts.deniedToday;
   return (
     <div data-feed-ready={hydrated ? "true" : undefined} className="flex min-w-0 flex-col gap-4 pb-28 md:pb-24 lg:mr-[360px]">
-      <FeedHeader basePath={basePath} today={view.today} counts={view.counts} filter={filter} blocked={view.blocked} />
+      <FeedHeader basePath={basePath} today={view.today} counts={liveCounts(view.counts, view.cards, cards)} filter={filter} blocked={view.blocked} />
       {cards.length === 0 ? (
         <p className="rounded-xl border border-line bg-surface p-4 text-sm text-muted">{filter === "all" || total === 0 ? FEED_EMPTY : FILTER_EMPTY}</p>
       ) : (

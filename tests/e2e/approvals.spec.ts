@@ -156,3 +156,46 @@ test("filter chips link with ?filter= and Deny all asks first", async ({ page })
   await expect(dialog).toBeHidden();
   await expect(cards(page).nth(1).getByRole("button", { name: "Approve", exact: true })).toBeVisible();
 });
+
+test("header counts follow decisions at once", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  const header = page.getByText(/ drafts? · \d+ denied · \d+ need your call/);
+  await expect(header).toContainText("4 drafts · 1 denied · 1 need your call");
+  await cards(page).nth(2).getByRole("button", { name: "Deny", exact: true }).click();
+  await expect(header).toContainText("3 drafts · 2 denied · 1 need your call");
+  await cards(page).nth(2).getByRole("button", { name: "Undo" }).click();
+  await expect(header).toContainText("4 drafts · 1 denied · 1 need your call");
+  await cards(page).first().getByRole("button", { name: "Deny", exact: true }).click();
+  await expect(header).toContainText("3 drafts · 2 denied · 0 need your call");
+});
+
+test("the email preview sends no referrer", async ({ page }) => {
+  await open(page);
+  await expect(cards(page).nth(1).locator("iframe")).toHaveAttribute("referrerpolicy", "no-referrer");
+});
+
+test("D acts only on pending cards", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  await page.keyboard.press("j");
+  await expect(cards(page).nth(0).locator("article")).toBeFocused();
+  await page.keyboard.press("j");
+  await expect(cards(page).nth(1).locator("article")).toBeFocused();
+  await page.keyboard.press("a");
+  await expect(cards(page).nth(1)).toContainText("Approved");
+  await page.keyboard.press("d");
+  await expect(cards(page).nth(1)).toContainText("Approved");
+  await expect(cards(page).nth(1)).not.toContainText("Denied");
+});
+
+test("the bottom bar text takes at most two lines at 390", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  const text = page.getByText(/^\d+ ready · \d+ flagged/);
+  await expect(text).toHaveText("3 ready · 1 flagged", { useInnerText: true });
+  const box = await text.boundingBox();
+  expect(box!.height).toBeLessThanOrEqual(2 * 20);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(text).toHaveText("3 ready · 1 flagged wait for you", { useInnerText: true });
+});

@@ -40,7 +40,7 @@ export function BottomBar({ ready, flagged, waiting, busy, message, confirmOpen,
             AI
           </button>
           <p className="min-w-0 flex-1 text-xs text-text-soft md:text-sm">
-            <span className="font-semibold text-gold">{ready} ready</span> · {flagged} flagged wait for you
+            <span className="font-semibold text-gold">{ready} ready</span> · {flagged} flagged<span className="hidden md:inline"> wait for you</span>
           </p>
           <button type="button" onClick={onDenyAll} disabled={busy || waiting === 0} className={denyAllButton}>
             Deny all
