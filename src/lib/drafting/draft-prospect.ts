@@ -9,7 +9,6 @@ import {
   inboxes,
   mpcConsents,
   mpcFacts,
-  mpcRestrictions,
   mpcSavedBullets,
   mpcs,
   postings,
@@ -26,7 +25,8 @@ import { STRONG_FACT_STATUSES } from "@/lib/mpc/queries";
 import { getSettings } from "@/lib/settings/get";
 import { draftingBlocked } from "./blocked";
 import { chooseBullets, composeParts, impliesHiring, type Position, type SavedBullet } from "./compose";
-import { checkDraft, subjectProblems, type GuardContext } from "./guard";
+import { guardContextFor, restrictedTerms } from "./draft-data";
+import { checkDraft, subjectProblems } from "./guard";
 import { advertisedSubject, firstNameOf, renderDraft, speculativeSubject } from "./render";
 import type { DraftContent, DraftKind, DraftParts } from "./types";
 import { writeVersion } from "./versions";
@@ -175,12 +175,7 @@ async function load(agencyId: string, draftId: string, now: Date, timeZone: stri
         .from(mpcSavedBullets)
         .where(eq(mpcSavedBullets.mpcId, mpc.id))
     ).map((s) => ({ ...s, position: s.position as Position }));
-    const restricted = (
-      await tx
-        .select({ value: mpcRestrictions.value })
-        .from(mpcRestrictions)
-        .where(and(eq(mpcRestrictions.mpcId, mpc.id), inArray(mpcRestrictions.kind, ["never_say", "confidential"])))
-    ).map((r) => r.value);
+    const restricted = await restrictedTerms(tx, mpc.id);
 
     return {
       loaded: {
@@ -270,19 +265,20 @@ export async function draftProspect(agencyId: string, draftId: string, deps: Dra
 
   const subject =
     L.kind === "advertised" ? advertisedSubject(L.postingTitle ?? "") : speculativeSubject(L.headlineRole);
-  const factMap = new Map(L.facts.map((f) => [f.id, f.text]));
-  const ctx: GuardContext = {
+  const ctx = guardContextFor({
     template,
     firstName: L.firstName,
     location: L.location,
-    roleType: L.headlineRole,
+    headlineRole: L.headlineRole,
     kind: L.kind,
-    expectedSubject: subject,
-    facts: factMap,
+    subject,
+    facts: L.facts,
     restricted: L.restricted,
     companyDomains: L.companyDomains,
-    forbiddenText: [L.whyCompany, L.whyPerson ?? ""],
-  };
+    whyCompany: L.whyCompany,
+    whyPerson: L.whyPerson,
+  });
+  const factMap = ctx.facts;
 
   // The subject is fixed by the posting title or the headline role, so a subject that fails the
   // guard fails every attempt: hold it without a paid call.

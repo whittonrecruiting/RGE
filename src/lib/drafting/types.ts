@@ -20,3 +20,5 @@ export const TEMPLATE_BULLETS_ERROR = "The pitch template needs three [bullet] l
 export const DRAFT_CHANGED = "This draft changed. Review the new version.";
 export const NOT_WAITING = "This draft is not waiting for a decision.";
 export const DECISION_LIMIT = 200;
+export const DRAFT_NOT_FOUND = "Draft not found.";
+export const NOT_DRAFT_OWNER = "Only the recruiter who owns this MPC can decide on its drafts.";

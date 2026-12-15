@@ -1,6 +1,6 @@
 "use server";
 
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { Tx } from "@/db/client";
 import { approvalDecisions, companies, contacts, draftVersions, drafts, mpcs } from "@/db/schema";
@@ -11,12 +11,13 @@ import { isUuid } from "@/lib/mpc/queries";
 import { can } from "@/lib/permissions";
 import { APPROVAL_AUTO_WARNING } from "@/lib/settings-defaults";
 import { contentHash } from "./content";
-import { DECISION_LIMIT, DRAFT_CHANGED, NOT_WAITING, type DraftContent } from "./types";
+import { currentVersion, lockDraft, versionContent, type DraftRow, type VersionRow } from "./draft-data";
+import { DECISION_LIMIT, DRAFT_CHANGED, DRAFT_NOT_FOUND, NOT_DRAFT_OWNER, NOT_WAITING } from "./types";
 
 export type DecisionResult = { ok: true } | { ok: false; error: string };
 
-const NOT_FOUND = "Draft not found.";
-const NOT_YOURS = "Only the recruiter who owns this MPC can decide on its drafts.";
+const NOT_FOUND = DRAFT_NOT_FOUND;
+const NOT_YOURS = NOT_DRAFT_OWNER;
 const NOTHING_TO_UNDO = "There is no decision to undo on this draft.";
 const NOT_HELD = "This draft is not held.";
 const TOO_MANY = `Choose at most ${DECISION_LIMIT} drafts at a time.`;
@@ -27,39 +28,9 @@ const BAD_MODE = "Choose manual or auto approval.";
 
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
 
-type DraftRow = typeof drafts.$inferSelect;
-type VersionRow = typeof draftVersions.$inferSelect;
-
-function versionContent(v: VersionRow): DraftContent {
-  return {
-    inboxId: v.inboxId,
-    toEmail: v.toEmail,
-    subject: v.subject,
-    body: v.body,
-    signatureHtml: v.signatureHtml,
-    postalAddress: v.postalAddress,
-    optOut: v.optOut,
-  };
-}
-
 /** True when the stored hash still matches the stored content and equals the hash the client saw. */
 function unchanged(v: VersionRow | undefined, hash: string): v is VersionRow {
   return !!v && typeof hash === "string" && contentHash(versionContent(v)) === v.contentHash && v.contentHash === hash;
-}
-
-/** Locks the draft row for the rest of the transaction. */
-async function lockDraft(tx: Tx, draftId: string): Promise<DraftRow | undefined> {
-  const [d] = await tx.select().from(drafts).where(eq(drafts.id, draftId)).for("update");
-  return d;
-}
-
-async function currentVersion(tx: Tx, d: DraftRow): Promise<VersionRow | undefined> {
-  if (!d.currentVersionId) return undefined;
-  const [v] = await tx
-    .select()
-    .from(draftVersions)
-    .where(and(eq(draftVersions.id, d.currentVersionId), eq(draftVersions.draftId, d.id)));
-  return v;
 }
 
 type Ctx = { member: Member; now: Date; own: string[] | null };
