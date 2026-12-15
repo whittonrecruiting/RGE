@@ -123,6 +123,24 @@ describe("composeParts", () => {
     expect(await composeParts(input(), { generate: fakeGenerate(out) })).toBeNull();
   });
 
+  test("composeParts drops a model bullet with a restricted term per position, and a restricted background fails", async () => {
+    const out = {
+      ...good,
+      bullets: [
+        { position: 1, factId: "f1", text: "Ten years of insurance coverage litigation" },
+        { position: 2, factId: "f2", text: "Led a team of five associates" },
+        { position: 2, factId: "f4", text: "Built a regional trial practice" },
+        { position: 3, factId: "f3", text: "Argued appeals before the state supreme court" },
+      ],
+    };
+    const r = await composeParts(input({ restricted: ["Associates"] }), { generate: fakeGenerate(out) });
+    expect(r?.bullets.map((b) => b.factId)).toEqual(["f1", "f4", "f3"]);
+    // Without the restriction the first candidate for position 2 wins.
+    const plain = await composeParts(input(), { generate: fakeGenerate(out) });
+    expect(plain?.bullets.map((b) => b.factId)).toEqual(["f1", "f2", "f3"]);
+    expect(await composeParts(input({ restricted: ["experience"] }), { generate: fakeGenerate(good) })).toBeNull();
+  });
+
   test("composeParts returns null when the background fails the guard", async () => {
     const r = await composeParts(input(), { generate: fakeGenerate({ ...good, background: "twenty years of tax work" }) });
     expect(r).toBeNull();

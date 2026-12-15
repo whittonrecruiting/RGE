@@ -44,6 +44,8 @@ export type ComposeInput = {
   kept: Map<Position, PitchBullet>;
   open: Position[];
   facts: PitchFact[];
+  /** Never-say and confidential terms. A model bullet or background containing one is dropped. */
+  restricted?: string[];
 };
 
 type Deps = { generate: GenerateFn; onUsage?: (usage: AiUsage) => void; abortSignal?: AbortSignal };
@@ -152,10 +154,11 @@ export async function composeParts(input: ComposeInput, deps: Deps): Promise<Dra
   const factText = new Map(input.facts.map((f) => [f.id, f.text]));
   const final = new Map<Position, PitchBullet>(input.kept);
   const used = () => new Set([...final.values()].map((b) => b.factId));
-  // Restricted terms are screened upstream of the facts; here only the guard against fact text applies.
+  const restricted = input.restricted ?? [];
+  // A bullet with a restricted term is dropped for its position only; another candidate may fill it.
   const screenOne = (b: RawBullet, exclude: Set<string>): PitchBullet | null => {
     const allowed = new Map([...factText].filter(([id]) => !exclude.has(id)));
-    return screenBullets([{ factId: b.factId, text: b.text }], allowed, [], 1)[0] ?? null;
+    return screenBullets([{ factId: b.factId, text: b.text }], allowed, restricted, 1)[0] ?? null;
   };
 
   for (const pos of [...input.open].sort((a, b) => a - b)) {
@@ -186,7 +189,7 @@ export async function composeParts(input: ComposeInput, deps: Deps): Promise<Dra
   const bullets = POSITIONS.map((p) => final.get(p)!);
   // A kept bullet's fact may not be in the choosing list; its own (already guarded) text stands in.
   const texts = bullets.map((b) => factText.get(b.factId) ?? b.text);
-  if (!out.background || !backgroundPasses(out.background, texts, [])) return null;
+  if (!out.background || !backgroundPasses(out.background, texts, restricted)) return null;
   return { background: out.background, bullets };
 }
 
