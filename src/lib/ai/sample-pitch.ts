@@ -1,15 +1,15 @@
 import { z } from "zod";
 import { checkBackground, checkBullet, restrictedTerm } from "@/lib/mpc/pitch-guard";
+import { fillTemplate } from "@/lib/drafting/render";
+import { TEMPLATE_BULLETS_ERROR } from "@/lib/drafting/types";
 import { defaultGenerate, type AiUsage, type GenerateFn } from "./models";
 
 export type PitchFact = { id: string; text: string };
 export type PitchBullet = { factId: string; text: string };
 export type SamplePitch = { subject: string; body: string; bullets: PitchBullet[]; warnings: string[] };
 
-export const TEMPLATE_BULLETS_ERROR = "The pitch template needs three [bullet] lines. Fix it in Settings.";
+export { TEMPLATE_BULLETS_ERROR };
 const EM_DASH = String.fromCharCode(0x2014);
-const BULLET = "[bullet]";
-const BACKGROUND = "[specific background]";
 
 export const samplePitchSchema = z.object({
   background: z
@@ -117,9 +117,6 @@ export function backgroundPasses(background: string, factTexts: string[], restri
   return checkBackground(background, factTexts) === null && restrictedTerm(background, restricted) === null;
 }
 
-const lowerFirst = (s: string) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
-const fill = (text: string, token: string, value: string) => text.split(token).join(value);
-
 export type RenderInput = {
   template: string;
   optOut: string;
@@ -136,13 +133,15 @@ export type RenderInput = {
  * company. The subject is the headline role as a question. The opt-out line closes the body.
  */
 export function renderPitch(input: RenderInput): { ok: true; subject: string; body: string } | { ok: false; error: string } {
-  const parts = input.template.split(BULLET);
-  if (parts.length - 1 !== 3) return { ok: false, error: TEMPLATE_BULLETS_ERROR };
-  let body = parts[0];
-  for (let i = 0; i < 3; i++) body += (input.bullets[i] ?? BULLET) + parts[i + 1];
-  body = fill(body, "[location]", input.location);
-  body = fill(body, "[role type]", lowerFirst(input.headlineRole));
-  if (input.background !== null) body = fill(body, BACKGROUND, input.background);
+  const filled = fillTemplate(input.template, {
+    firstName: null,
+    location: input.location,
+    roleType: input.headlineRole,
+    background: input.background,
+    bullets: input.bullets,
+  });
+  if (!filled.ok) return filled;
+  let body = filled.body;
   body = `${body.trimEnd()}\n\n${input.optOut.trim()}`;
   const subject = `${input.headlineRole}?`;
   if (subject.includes(EM_DASH) || body.includes(EM_DASH)) {
