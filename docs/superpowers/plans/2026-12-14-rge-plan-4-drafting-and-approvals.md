@@ -642,3 +642,12 @@ test("a posting salary in the subject fails", () => { expect(problemsFor({ subje
 - Sending, the send window, caps, warm-up, choosing an inbox per MPC, follow-ups, reply drafts and push notifications (Plan 5). Plan 5 must call `approvedContent()` before every send.
 - A team view of approvals, and approval KPIs (Plan 6).
 - Direct text editing of a draft outside Ask RGE.
+
+## Deploy outcome (2026-12-15)
+
+- Production migrated with drizzle-kit: 22 migrations recorded. RLS enabled and forced on `drafts`, `draft_versions` and `approval_decisions`; `agency_isolation` on all three plus the restrictive `drafts_delete_queued_only`; `rge_app` has INSERT and SELECT only on versions and decisions. `mpcs.approval_mode` exists (nullable); `ai_purpose` includes `drafting`, `draft_check` and `ask_rge`.
+- Before deploy: 0 open clean or flagged daily prospects, agency approval mode unset (manual), 0 connected inboxes, so the first drafting tick drafts nothing until cutover.
+- Pushed `ac1a18f`; deployment `dpl_HRK6dsLx8DAtVkc11bbkF628X4eT` Ready in pdx1 and aliased to app.whittonrecruiting.com.
+- `/api/cron/drafting` returns 401 without the secret and 200 `{"agencies":1,"drafted":0}` with it; `/api/cron/research` still 200. `/approvals` redirects to sign-in when signed out. No runtime errors in the first hour.
+- Final review changed `DRAFT_LEASE_MS` to 300000 (Task 6 above says 120000), added the approve-time guard re-check, owner moves on reassign and remove, and Auto restricted to the MPC owner.
+- For Plan 5: before every send call `approvedContent()` and `recheckDraft()` and check the MPC is active; stop undo once a send is queued; members removed directly in Clerk keep their MPCs and drafts (pre-existing).
