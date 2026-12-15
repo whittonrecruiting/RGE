@@ -4,7 +4,7 @@
  * from an invented or inflated fact costs far more than a dropped bullet.
  */
 
-const EM_DASH = String.fromCharCode(0x2014);
+export const EM_DASH = String.fromCharCode(0x2014);
 
 const SCALES: Record<string, number> = {
   k: 1e3,
@@ -175,19 +175,19 @@ export function unbackedFigure(text: string, source: string): string | null {
   return figuresIn(text).find((f) => !backed(f, allowed))?.raw ?? null;
 }
 
-const PAY = [
+export const PAY = [
   /\b(salary|salaries|compensation|wage|wages|bonus|bonuses|ote|paycheck|pay\s+(range|target|floor|expectations?)|base\s+pay|total\s+comp|comp\s+package)\b/i,
   /\$\s?\d[\d,.]*\s?k\b.{0,20}\bbase\b/i,
   /\bbase\b.{0,20}\$\s?\d[\d,.]*\s?k\b/i,
   /\b(seeking|wants|asking|targeting|expects)\s+\$/i,
   /\b\d[\d,.]*\s?k\s+(base|a\s+year|per\s+year|annually)\b/i,
 ];
-const WORK_AUTH =
+export const WORK_AUTH =
   /\b(visas?|h-?1b|h-?1|green\s+card|work\s+authori[sz]ation|authori[sz]ed\s+to\s+work|sponsorship|sponsor|citizen|citizenship|immigration|ead|opt|tn\s+status|work\s+permit)\b/i;
 const PLACEHOLDER = /\[[^\]]*\]|\{[^}]*\}|<[^>]*>/;
-const LINK = /https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|net|org|io|co|law|test)\b/i;
-const EMOJI = /\p{Extended_Pictographic}/u;
-const BOLD = /\*\*|__/;
+export const LINK = /https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|net|org|io|co|law|test)\b/i;
+export const EMOJI = /\p{Extended_Pictographic}/u;
+export const BOLD = /\*\*|__/;
 
 export type PhraseRules = { minWords: number; maxWords: number; label: string };
 
