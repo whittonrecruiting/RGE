@@ -4,7 +4,11 @@ import { afterEach, describe, expect, test } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import {
   agencies,
+  approvalDecisions,
   companies,
+  draftVersions,
+  drafts,
+  inboxes,
   firmUniverse,
   integrationConnections,
   memberships,
@@ -128,6 +132,7 @@ describe("agency isolation (row-level security)", () => {
       "companies", "company_domains", "contacts", "ledger_events", "suppressions", "do_not_contact", "inboxes", "inbox_credentials",
       "integration_connections", "research_runs", "research_run_mpcs", "research_candidates", "postings",
       "prospects", "firm_universe", "research_log", "provider_usage",
+      "drafts", "draft_versions", "approval_decisions",
     ];
     expect(Object.keys(byName).sort()).toEqual([...scoped, "users"].sort());
     for (const t of [...scoped, "users"]) expect(byName[t], t).toMatchObject({ enabled: true, forced: true });
@@ -139,7 +144,7 @@ describe("agency isolation (row-level security)", () => {
     const rlsMigrations = readdirSync(dir)
       .filter((f) => /^\d{4}_rls.*\.sql$/.test(f))
       .sort();
-    expect(rlsMigrations).toEqual(["0001_rls.sql", "0003_rls_users_memberships.sql", "0004_rls_system.sql", "0006_rls_membership_removal.sql", "0008_rls_plan1_hardening.sql", "0013_rls_sample_pitch.sql", "0015_rls_ledger_inboxes.sql", "0018_rls_research.sql"]);
+    expect(rlsMigrations).toEqual(["0001_rls.sql", "0003_rls_users_memberships.sql", "0004_rls_system.sql", "0006_rls_membership_removal.sql", "0008_rls_plan1_hardening.sql", "0013_rls_sample_pitch.sql", "0015_rls_ledger_inboxes.sql", "0018_rls_research.sql", "0021_rls_drafting.sql"]);
     const combined = rlsMigrations.map((f) => normalize(readFileSync(join(dir, f), "utf8"))).join("\n\n");
     expect(combined).toBe(normalize(readFileSync(join(process.cwd(), "src/db/rls.sql"), "utf8")));
   });
@@ -215,6 +220,57 @@ describe("research tables", () => {
       ),
     ).rejects.toThrow();
     expect(await withAgency(b.id, (tx) => tx.update(researchRuns).set({ status: "failed" }).returning())).toHaveLength(0);
+  });
+});
+
+describe("drafting tables", () => {
+  test("agency B cannot read or write agency A's drafts, versions or decisions", async () => {
+    const { agencies: [a, b] } = await setup();
+    const { draftId, versionId } = await withAgency(a.id, async (tx) => {
+      const [mpc] = await tx
+        .insert(mpcs)
+        .values({ agencyId: a.id, ownerUserId: a.recruiterId, headlineRole: "Litigator", location: "Phoenix, AZ" })
+        .returning();
+      const [company] = await tx.insert(companies).values({ agencyId: a.id, name: "Example Firm" }).returning();
+      const [run] = await tx.insert(researchRuns).values({ agencyId: a.id, kind: "daily", runDate: "2026-12-01" }).returning();
+      const [prospect] = await tx
+        .insert(prospects)
+        .values({ agencyId: a.id, runId: run.id, mpcId: mpc.id, companyId: company.id, kind: "speculative", bucket: "clean", whyCompany: "Same kind of litigation." })
+        .returning();
+      const [inbox] = await tx
+        .insert(inboxes)
+        .values({ agencyId: a.id, userId: a.recruiterId, email: "rec@example.org", status: "connected", backfillFrom: new Date("2025-11-01T00:00:00Z") })
+        .returning();
+      const [draft] = await tx
+        .insert(drafts)
+        .values({ agencyId: a.id, prospectId: prospect.id, mpcId: mpc.id, ownerUserId: a.recruiterId, companyId: company.id, kind: "speculative", runDate: "2026-12-01" })
+        .returning();
+      const [version] = await tx
+        .insert(draftVersions)
+        .values({
+          agencyId: a.id, draftId: draft.id, number: 1, inboxId: inbox.id, toEmail: "lee@example.com", subject: "Litigation associate?",
+          body: "Hi Lee", postalAddress: "1 Example Way", optOut: "Reply stop.", background: "A litigator", bullets: [], contentHash: "abc", source: "drafting",
+        })
+        .returning();
+      await tx.insert(approvalDecisions).values({ agencyId: a.id, draftId: draft.id, versionId: version.id, contentHash: "abc", decision: "approve", userId: a.recruiterId });
+      return { draftId: draft.id, versionId: version.id };
+    });
+    for (const table of [drafts, draftVersions, approvalDecisions]) {
+      expect(await withAgency(a.id, (tx) => tx.select().from(table))).toHaveLength(1);
+      expect(await withAgency(b.id, (tx) => tx.select().from(table))).toHaveLength(0);
+    }
+    // Agency B cannot write rows for agency A, or point its own rows at A's draft or version.
+    await expect(
+      withAgency(b.id, (tx) =>
+        tx.insert(approvalDecisions).values({ agencyId: a.id, draftId, versionId, contentHash: "abc", decision: "deny", userId: a.recruiterId }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      withAgency(b.id, (tx) =>
+        tx.insert(approvalDecisions).values({ agencyId: b.id, draftId, versionId, contentHash: "abc", decision: "deny", userId: b.recruiterId }),
+      ),
+    ).rejects.toThrow();
+    expect(await withAgency(b.id, (tx) => tx.update(drafts).set({ status: "held" }).returning())).toHaveLength(0);
   });
 });
 

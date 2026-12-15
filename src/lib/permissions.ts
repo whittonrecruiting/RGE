@@ -15,7 +15,8 @@ export type Action =
   | "integration.manage"
   | "research.audit"
   | "research.preview"
-  | "usage.view";
+  | "usage.view"
+  | "draft.decide";
 
 export type PermissionTarget = { ownerUserId?: string; targetRole?: Role };
 
@@ -39,6 +40,10 @@ export function can(member: Member, action: Action, target: PermissionTarget = {
     case "inbox.manage":
       // The inbox owner or a manager. An unknown owner denies (fail closed).
       if (isManager(member.role)) return true;
+      return target.ownerUserId !== undefined && target.ownerUserId === member.userId;
+    case "draft.decide":
+      // Only the MPC's owner decides, whatever the role: the email goes out from their own inbox.
+      // An unknown owner denies (fail closed).
       return target.ownerUserId !== undefined && target.ownerUserId === member.userId;
     case "inbox.connect":
     case "suppression.add":

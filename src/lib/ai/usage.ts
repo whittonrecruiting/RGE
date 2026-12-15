@@ -14,7 +14,7 @@ export const AGENCY_DAILY_LIMIT_ERROR = "Your agency has hit today's limit for A
 /** Month-to-date estimated AI and web search cost per recruiter at which research stops paid AI steps. */
 export const RESEARCH_COST_CEILING_USD = 100;
 
-export type AiPurpose = "extraction" | "find_more" | "sample_pitch" | "research_discovery" | "research_contact";
+export type AiPurpose = "extraction" | "find_more" | "sample_pitch" | "research_discovery" | "research_contact" | "drafting" | "draft_check" | "ask_rge";
 
 /**
  * Returns the error to show when the member or their agency is at a limit, otherwise null. Run it

@@ -87,5 +87,16 @@ describe("research permissions", () => {
       expect(can(rec, action, { ownerUserId: "u1" }), action).toBe(false);
     }
   });
+
+  test("draft.decide is the MPC owner only, for every role", () => {
+    const recA = rec;
+    expect(can(owner, "draft.decide", { ownerUserId: recA.userId })).toBe(false);
+    expect(can(admin, "draft.decide", { ownerUserId: recA.userId })).toBe(false);
+    expect(can(recA, "draft.decide", { ownerUserId: recA.userId })).toBe(true);
+    expect(can(recA, "draft.decide", { ownerUserId: "u9" })).toBe(false);
+    expect(can(recA, "draft.decide", {})).toBe(false);
+    expect(can(owner, "draft.decide", { ownerUserId: owner.userId })).toBe(true);
+    expect(can(admin, "draft.decide", { ownerUserId: admin.userId })).toBe(true);
+  });
 });
 

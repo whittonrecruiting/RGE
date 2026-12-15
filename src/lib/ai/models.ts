@@ -2,7 +2,7 @@ import { generateObject, generateText, isStepCount, Output, type ToolSet } from 
 import { anthropic } from "@ai-sdk/anthropic";
 import type { ZodType } from "zod";
 
-export const MODELS = { extract: "claude-sonnet-5-5", discovery: "claude-sonnet-5-5", bulk: "claude-haiku-5-5" } as const;
+export const MODELS = { extract: "claude-sonnet-5-5", discovery: "claude-sonnet-5-5", draft: "claude-sonnet-5-5", bulk: "claude-haiku-5-5" } as const;
 export type ModelId = (typeof MODELS)[keyof typeof MODELS];
 
 /** What one paid call used. Numbers the provider does not report are 0. */

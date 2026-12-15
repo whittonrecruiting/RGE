@@ -62,7 +62,11 @@ export const aiPurpose = pgEnum("ai_purpose", [
   "sample_pitch",
   "research_discovery",
   "research_contact",
+  "drafting",
+  "draft_check",
+  "ask_rge",
 ]);
+export const draftStatus = pgEnum("draft_status", ["queued", "pending", "approved", "denied", "held"]);
 export const ledgerEventType = pgEnum("ledger_event_type", [
   "proposed",
   "drafted",
@@ -175,6 +179,8 @@ export const mpcs = pgTable(
     // marked exhausted (cleared when its location, cities, specialties, work mode or employer type change).
     researchEmptyStreak: smallint("research_empty_streak").notNull().default(0),
     exhaustedAt: timestamp("exhausted_at", { withTimezone: true }),
+    // Per-MPC approval mode: null follows the agency setting.
+    approvalMode: text("approval_mode"),
     ...timestamps,
   },
   (t) => [
@@ -186,6 +192,7 @@ export const mpcs = pgTable(
       "mpcs_required_unless_draft",
       sql`${t.status}::text IN ('draft', 'removed') OR (${t.headlineRole} IS NOT NULL AND ${t.location} IS NOT NULL)`,
     ),
+    check("mpcs_approval_mode_valid", sql`${t.approvalMode} IS NULL OR ${t.approvalMode} IN ('manual', 'auto')`),
   ],
 );
 
@@ -813,5 +820,107 @@ export const providerUsage = pgTable(
     sameAgency(t, t.runId, researchRuns, "provider_usage_run_fk", "set null"),
     check("provider_usage_operation_valid", sql`${t.operation} IN ('search', 'match')`),
     index("provider_usage_agency_user_created_idx").on(t.agencyId, t.userId, t.createdAt),
+  ],
+);
+
+// ---- Plan 4: drafting and approvals -------------------------------------------------------------
+
+// One draft per prospect. The state lives here; every version of the email is an immutable row in
+// draft_versions. An approval is valid only while approved_version_id = current_version_id.
+export const drafts = pgTable(
+  "drafts",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    prospectId: uuid("prospect_id").notNull(),
+    mpcId: mpcId(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    companyId: uuid("company_id").notNull(),
+    contactId: uuid("contact_id"),
+    kind: prospectKind("kind").notNull(),
+    flagged: boolean("flagged").notNull().default(false),
+    flagCodes: text("flag_codes").array().notNull().default(sql`'{}'::text[]`),
+    infoCodes: text("info_codes").array().notNull().default(sql`'{}'::text[]`),
+    runDate: date("run_date").notNull(),
+    status: draftStatus("status").notNull().default("queued"),
+    heldReason: text("held_reason"),
+    currentVersionId: uuid("current_version_id"),
+    approvedVersionId: uuid("approved_version_id"),
+    autoApproved: boolean("auto_approved").notNull().default(false),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decidedBy: uuid("decided_by"),
+    attempts: smallint("attempts").notNull().default(0),
+    leasedUntil: timestamp("leased_until", { withTimezone: true }),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    unique("drafts_agency_id_unique").on(t.agencyId, t.id),
+    unique("drafts_prospect_unique").on(t.prospectId),
+    sameAgency(t, t.prospectId, prospects, "drafts_prospect_fk", "cascade"),
+    sameAgencyMpc(t, "drafts_mpc_fk"),
+    sameAgencyMember(t, t.ownerUserId, "drafts_owner_member_fk"),
+    sameAgency(t, t.companyId, companies, "drafts_company_fk", "cascade"),
+    // The migration narrows this to ON DELETE SET NULL (contact_id): agency_id stays.
+    sameAgency(t, t.contactId, contacts, "drafts_contact_fk", "set null"),
+    sameAgencyMember(t, t.decidedBy, "drafts_decided_by_member_fk"),
+    index("drafts_agency_owner_status_idx").on(t.agencyId, t.ownerUserId, t.status),
+  ],
+);
+
+// Immutable email content. Insert-only for rge_app. content_hash is the SHA-256 of the content.
+export const draftVersions = pgTable(
+  "draft_versions",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    draftId: uuid("draft_id").notNull(),
+    number: smallint("number").notNull(),
+    inboxId: uuid("inbox_id").notNull(),
+    toEmail: text("to_email").notNull(),
+    subject: text("subject").notNull(),
+    body: text("body").notNull(),
+    signatureHtml: text("signature_html"),
+    postalAddress: text("postal_address").notNull(),
+    optOut: text("opt_out").notNull(),
+    background: text("background").notNull(),
+    // [{ factId, text }]
+    bullets: jsonb("bullets").notNull(),
+    contentHash: text("content_hash").notNull(),
+    // drafting | ask_rge
+    source: text("source").notNull(),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("draft_versions_agency_id_unique").on(t.agencyId, t.id),
+    unique("draft_versions_draft_number_unique").on(t.draftId, t.number),
+    sameAgency(t, t.draftId, drafts, "draft_versions_draft_fk", "cascade"),
+    sameAgency(t, t.inboxId, inboxes, "draft_versions_inbox_fk"),
+    sameAgencyMember(t, t.createdBy, "draft_versions_created_by_member_fk"),
+    check("draft_versions_source_valid", sql`${t.source} IN ('drafting', 'ask_rge')`),
+  ],
+);
+
+// Append-only record of every approve, deny and undo, with the hash it was made on.
+export const approvalDecisions = pgTable(
+  "approval_decisions",
+  {
+    id: id(),
+    agencyId: agencyId(),
+    draftId: uuid("draft_id").notNull(),
+    versionId: uuid("version_id").notNull(),
+    contentHash: text("content_hash").notNull(),
+    decision: text("decision").notNull(),
+    auto: boolean("auto").notNull().default(false),
+    userId: uuid("user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    sameAgency(t, t.draftId, drafts, "approval_decisions_draft_fk", "cascade"),
+    sameAgency(t, t.versionId, draftVersions, "approval_decisions_version_fk", "cascade"),
+    sameAgencyMember(t, t.userId, "approval_decisions_user_member_fk"),
+    check("approval_decisions_decision_valid", sql`${t.decision} IN ('approve', 'deny', 'undo')`),
+    index("approval_decisions_agency_draft_idx").on(t.agencyId, t.draftId, t.createdAt),
   ],
 );
